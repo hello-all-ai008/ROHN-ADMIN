@@ -22,6 +22,23 @@ function markerHtml(station, passedCount, inSegmentCount, color, distance) {
   `;
 }
 
+function updateMarkerDistance(iconEl, distance) {
+  const pin = iconEl?.querySelector('.rm-pin');
+  if (!pin) return;
+  let dist = pin.querySelector('.rm-pin-dist');
+  if (!distance) {
+    dist?.remove();
+    return;
+  }
+  const text = `กม. ${formatKm(distance.cumulativeKm)}${distance.segmentKm > 0 ? ` · +${formatKm(distance.segmentKm)} กม.` : ''}`;
+  if (!dist) {
+    dist = document.createElement('span');
+    dist.className = 'rm-pin-dist';
+    pin.appendChild(dist);
+  }
+  dist.textContent = text;
+}
+
 function distanceByStation(pinDistances) {
   const map = {};
   (pinDistances?.rows || []).forEach((row) => {
@@ -167,10 +184,7 @@ export default function GpsRouteMap({
           pointsRef.current
         );
         const row = live.rows.find((item) => item.station.id === station.id);
-        const iconEl = marker.getElement();
-        if (iconEl) {
-          iconEl.innerHTML = markerHtml(station, stats.passed, stats.inSegment, color, row);
-        }
+        updateMarkerDistance(marker.getElement(), row);
       });
       marker.on('dragend', () => {
         const latlng = marker.getLatLng();
