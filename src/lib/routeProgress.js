@@ -7,15 +7,26 @@ function normalizeLabel(value) {
   return String(value || '').trim().toLowerCase();
 }
 
-function runnerDistanceKm(runner) {
+function normalizeUnit(value) {
+  const unit = normalizeLabel(value);
+  if (!unit) return '';
+  if (unit === 'k' || unit === 'km' || unit === 'kms' || unit === 'kilometer' || unit === 'kilometers') return 'km';
+  if (unit === 'mi' || unit === 'mile' || unit === 'miles') return 'mi';
+  return unit;
+}
+
+function runnerDistance(runner) {
   if (runner?.distance != null && runner.distance !== '') {
     const value = Number(runner.distance);
-    if (Number.isFinite(value)) return value;
+    if (Number.isFinite(value)) {
+      return { value, unit: normalizeUnit(runner.unit) };
+    }
   }
-  const match = String(runner?.cat || '').match(/^([\d.]+)\s*[a-zA-Z]+/);
+  const match = String(runner?.cat || '').match(/^([\d.]+)\s*([a-zA-Z]+)/);
   if (!match) return null;
   const value = Number(match[1]);
-  return Number.isFinite(value) ? value : null;
+  if (!Number.isFinite(value)) return null;
+  return { value, unit: normalizeUnit(match[2]) };
 }
 
 export function runnerBelongsToCategory(runner, category) {
@@ -24,15 +35,19 @@ export function runnerBelongsToCategory(runner, category) {
 
   const catName = normalizeLabel(category.name);
   const labels = [runner.cat_name, runner.cat].map(normalizeLabel).filter(Boolean);
-  const runnerDist = runnerDistanceKm(runner);
+  const runnerDist = runnerDistance(runner);
   const categoryDist = category.distance_km != null ? Number(category.distance_km) : null;
-  if (runnerDist != null && categoryDist != null && runnerDist !== categoryDist) return false;
+  const categoryUnit = normalizeUnit(category.unit || 'km');
+  if (runnerDist && categoryDist != null) {
+    if (runnerDist.value !== categoryDist) return false;
+    if (runnerDist.unit && categoryUnit && runnerDist.unit !== categoryUnit) return false;
+  }
 
   if (categoryDist != null && catName) {
-    const unit = normalizeLabel(category.unit || 'km');
     const formatted = [
-      `${category.distance_km} ${unit} : ${catName}`,
-      `${category.distance_km}${unit} : ${catName}`,
+      `${category.distance_km} ${categoryUnit} : ${catName}`,
+      `${category.distance_km}${categoryUnit} : ${catName}`,
+      `${category.distance_km} ${normalizeLabel(category.unit || 'km')} : ${catName}`,
     ];
     if (labels.some((label) => formatted.includes(label))) return true;
   }

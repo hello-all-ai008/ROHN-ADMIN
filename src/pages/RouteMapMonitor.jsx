@@ -35,6 +35,7 @@ export default function RouteMapMonitor() {
   const [mode, setMode] = useState('schematic');
   const [routeMap, setRouteMap] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [mapLoading, setMapLoading] = useState(false);
   const [pinMode, setPinMode] = useState(false);
   const [pinStationId, setPinStationId] = useState('');
   const [selectedStation, setSelectedStation] = useState(null);
@@ -174,12 +175,19 @@ export default function RouteMapMonitor() {
       if (!selectedEventId) return;
       const categoryId = categoryFilter === 'ALL' ? null : categoryFilter;
       const gen = ++mapEditGenRef.current;
+      setMapLoading(true);
+      routeMapRef.current = null;
+      setRouteMap(null);
       const { map, source, flushMap } = await loadRouteMap({ supabase, eventId: selectedEventId, categoryId });
-      if (cancelled || gen !== mapEditGenRef.current) return;
+      if (cancelled || gen !== mapEditGenRef.current) {
+        if (!cancelled) setMapLoading(false);
+        return;
+      }
       routeMapRef.current = map;
       setRouteMap(map);
       setMode(map.route_points?.length ? 'gps' : 'schematic');
       setSelectedStation(null);
+      setMapLoading(false);
       if (source === 'cache-dirty' || source === 'cache-event-dirty') {
         saveRouteMap({ supabase, map: flushMap || map }).then(({ map: saved }) => {
           if (cancelled || gen !== mapEditGenRef.current) return;
@@ -246,7 +254,7 @@ export default function RouteMapMonitor() {
   const handleGpxUpload = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file || !selectedEventId) return;
+    if (!file || !selectedEventId || mapLoading) return;
     const eventId = selectedEventId;
     const filter = categoryFilter;
     try {
@@ -299,11 +307,13 @@ export default function RouteMapMonitor() {
 
   const handlePin = async (stationId, coord) => {
     const currentMap = routeMapRef.current;
-    if (!currentMap || !selectedEventId) return;
+    const expectedCategoryId = categoryFilter === 'ALL' ? null : categoryFilter;
+    if (!currentMap || !selectedEventId || mapLoading) return;
+    if (currentMap.event_id !== selectedEventId || (currentMap.category_id || null) !== expectedCategoryId) return;
     const next = {
       ...currentMap,
       event_id: selectedEventId,
-      category_id: categoryFilter === 'ALL' ? null : categoryFilter,
+      category_id: expectedCategoryId,
       cp_pins: { ...(currentMap.cp_pins || {}), [stationId]: coord },
     };
     routeMapRef.current = next;
@@ -312,6 +322,9 @@ export default function RouteMapMonitor() {
 
   const handleSnapWaypoints = async () => {
     const currentMap = routeMapRef.current;
+    const expectedCategoryId = categoryFilter === 'ALL' ? null : categoryFilter;
+    if (!currentMap || mapLoading) return;
+    if (currentMap.event_id !== selectedEventId || (currentMap.category_id || null) !== expectedCategoryId) return;
     const waypoints = currentMap?.route_meta?.waypoints || [];
     const snapped = matchWaypointsToStations(waypoints, route);
     if (Object.keys(snapped).length === 0) {
@@ -321,7 +334,7 @@ export default function RouteMapMonitor() {
     await persistMap({
       ...currentMap,
       event_id: selectedEventId,
-      category_id: categoryFilter === 'ALL' ? null : categoryFilter,
+      category_id: expectedCategoryId,
       cp_pins: { ...(currentMap?.cp_pins || {}), ...snapped },
     });
     addToastRef.current?.(`ปักหมุดจาก waypoint แล้ว ${Object.keys(snapped).length} จุด`, false);
@@ -398,6 +411,10 @@ export default function RouteMapMonitor() {
           <div className="rm-stage">
             {mode === 'gps' ? (
               <>
+                {mapLoading ? (
+                  <div className="empty">กำลังโหลดแผนที่...</div>
+                ) : (
+                <>
                 <div className="rm-setup">
                   <label className="btn btn-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                     <Upload size={14} /> อัปโหลด GPX
@@ -434,6 +451,8 @@ export default function RouteMapMonitor() {
                   onPin={handlePin}
                   onSelectStation={setSelectedStation}
                 />
+                </>
+                )}
               </>
             ) : (
               <RouteSchematic
