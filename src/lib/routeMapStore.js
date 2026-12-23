@@ -32,9 +32,9 @@ function normalizeMap(row, eventId, categoryId) {
 async function readCache(eventId, categoryId) {
   try {
     const cached = await idbGet(routeMapCacheKey(eventId, categoryId));
-    return cached ? normalizeMap(cached, eventId, categoryId) : null;
+    return { ok: true, map: cached ? normalizeMap(cached, eventId, categoryId) : null };
   } catch {
-    return null;
+    return { ok: false, map: null };
   }
 }
 
@@ -56,7 +56,8 @@ async function fetchRemote(supabase, eventId, categoryId) {
 export async function loadRouteMap({ supabase, eventId, categoryId }) {
   if (!eventId) return { map: emptyMap(eventId, categoryId), source: 'empty' };
 
-  const cached = await readCache(eventId, categoryId);
+  const cachedRead = await readCache(eventId, categoryId);
+  const cached = cachedRead.map;
 
   try {
     const remote = await fetchRemote(supabase, eventId, categoryId);
@@ -65,11 +66,12 @@ export async function loadRouteMap({ supabase, eventId, categoryId }) {
     }
     if (remote) {
       const map = normalizeMap(remote, eventId, categoryId);
-      await writeCache(map);
+      if (cachedRead.ok) await writeCache(map);
       return { map, source: 'remote' };
     }
     if (categoryId) {
-      const eventCached = await readCache(eventId, null);
+      const eventCachedRead = await readCache(eventId, null);
+      const eventCached = eventCachedRead.map;
       if (eventCached?.dirty) {
         return {
           map: normalizeMap({ ...eventCached, category_id: categoryId }, eventId, categoryId),
@@ -89,7 +91,7 @@ export async function loadRouteMap({ supabase, eventId, categoryId }) {
 
   if (cached) return { map: cached, source: 'cache' };
   if (categoryId) {
-    const eventCached = await readCache(eventId, null);
+    const eventCached = (await readCache(eventId, null)).map;
     if (eventCached) {
       return {
         map: normalizeMap({ ...eventCached, category_id: categoryId }, eventId, categoryId),

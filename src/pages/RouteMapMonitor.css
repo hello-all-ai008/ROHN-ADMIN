@@ -7,13 +7,19 @@
 .rm-cat { border: 1px solid var(--line); background: var(--bg-soft); border-radius: 8px; padding: 6px 14px; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .rm-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
 .rm-layout.no-drawer { grid-template-columns: 1fr; }
-.rm-stage { border: 1px solid var(--line); border-radius: 16px; background: #fff; min-height: 520px; overflow: hidden; }
-.rm-map { height: 560px; width: 100%; }
+.rm-stage { position: relative; z-index: 0; isolation: isolate; border: 1px solid var(--line); border-radius: 16px; background: #fff; min-height: 520px; overflow: hidden; }
+.rm-map { position: relative; z-index: 0; isolation: isolate; height: 560px; width: 100%; }
+.rm-drawer { position: relative; z-index: 2; }
 .rm-pin-wrap { background: transparent; border: 0; }
 .rm-pin { min-width: 112px; background: #fff; border: 2px solid var(--pin, #0f172a); border-radius: 10px; padding: 6px 8px; box-shadow: 0 6px 16px rgba(15,23,42,.16); text-align: center; line-height: 1.25; }
 .rm-pin strong { display: block; font-size: 12px; }
 .rm-pin span { display: block; font-size: 11px; color: #334155; font-weight: 600; }
 .rm-pin-seg { color: #9a3412 !important; }
+.rm-pin-dist { color: #0f172a !important; }
+.rm-pin-list { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.rm-pin-chip { font-size: 12px; font-weight: 600; color: var(--ink-2); background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 4px 8px; }
+.rm-seg-label { background: transparent; border: 0; }
+.rm-seg-label span { display: inline-block; background: rgba(255,255,255,.92); border: 1px solid var(--line); border-radius: 999px; padding: 1px 6px; font-size: 11px; font-weight: 700; color: #334155; }
 .rm-setup { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px; border-bottom: 1px solid var(--line); background: var(--bg-soft); }
 .rm-setup select, .rm-setup label { font-size: 13px; }
 .rm-summary { font-size: 13px; color: var(--ink-2); font-weight: 600; }

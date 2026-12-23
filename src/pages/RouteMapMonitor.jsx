@@ -12,6 +12,7 @@ import {
   runnerBelongsToCategory,
 } from '../lib/routeProgress';
 import { loadRouteMap, saveRouteMap } from '../lib/routeMapStore';
+import { computePinDistances, formatKm } from '../lib/routeDistance';
 import { useRace } from '../context/RaceContext';
 import GpsRouteMap from '../components/route-map/GpsRouteMap';
 import RouteSchematic from '../components/route-map/RouteSchematic';
@@ -351,6 +352,10 @@ export default function RouteMapMonitor() {
   const gpxSummary = routeMap?.route_meta?.distanceKm != null
     ? `เส้นทาง ${routeMap.route_meta.distanceKm} กม. · ${routeMap.route_meta.pointCount || routeMap.route_points.length} จุด`
     : (routeMap?.route_points?.length ? `เส้นทาง ${routeMap.route_points.length} จุด` : 'ยังไม่ได้อัปโหลด GPX');
+  const pinDistances = useMemo(
+    () => computePinDistances(route, routeMap?.cp_pins || {}, routeMap?.route_points || []),
+    [route, routeMap]
+  );
 
   return (
     <div className="page active rm-page">
@@ -443,12 +448,26 @@ export default function RouteMapMonitor() {
                       ปักจาก waypoint GPX
                     </button>
                   )}
+                  {pinDistances.rows.length > 0 && (
+                    <div className="rm-pin-list">
+                      <span className="rm-summary">
+                        {pinDistances.label} · รวม {formatKm(pinDistances.totalKm)} กม.
+                      </span>
+                      {pinDistances.rows.map((row) => (
+                        <span key={row.station.id} className="rm-pin-chip">
+                          {row.station.name}: กม. {formatKm(row.cumulativeKm)}
+                          {row.segmentKm > 0 ? ` · +${formatKm(row.segmentKm)} กม.` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <GpsRouteMap
                   points={routeMap?.route_points || []}
                   stations={route}
                   pins={routeMap?.cp_pins || {}}
                   progressByStation={progressByStation}
+                  pinDistances={pinDistances}
                   routeColor={routeColor}
                   pinMode={pinMode}
                   selectedStationId={pinStationId}
