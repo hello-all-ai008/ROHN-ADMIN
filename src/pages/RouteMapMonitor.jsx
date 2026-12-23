@@ -178,23 +178,27 @@ export default function RouteMapMonitor() {
       setMapLoading(true);
       routeMapRef.current = null;
       setRouteMap(null);
-      const { map, source, flushMap } = await loadRouteMap({ supabase, eventId: selectedEventId, categoryId });
-      if (cancelled || gen !== mapEditGenRef.current) {
-        if (!cancelled) setMapLoading(false);
-        return;
-      }
-      routeMapRef.current = map;
-      setRouteMap(map);
-      setMode(map.route_points?.length ? 'gps' : 'schematic');
-      setSelectedStation(null);
-      setMapLoading(false);
-      if (source === 'cache-dirty' || source === 'cache-event-dirty') {
-        saveRouteMap({ supabase, map: flushMap || map }).then(({ map: saved }) => {
-          if (cancelled || gen !== mapEditGenRef.current) return;
-          if (source === 'cache-event-dirty') return;
-          routeMapRef.current = saved;
-          setRouteMap(saved);
-        }).catch(() => {});
+      try {
+        const { map, source, flushMap } = await loadRouteMap({ supabase, eventId: selectedEventId, categoryId });
+        if (cancelled || gen !== mapEditGenRef.current) return;
+        routeMapRef.current = map;
+        setRouteMap(map);
+        setMode(map.route_points?.length ? 'gps' : 'schematic');
+        setSelectedStation(null);
+        if (source === 'cache-dirty' || source === 'cache-event-dirty') {
+          saveRouteMap({ supabase, map: flushMap || map }).then(({ map: saved }) => {
+            if (cancelled || gen !== mapEditGenRef.current) return;
+            if (source === 'cache-event-dirty') return;
+            routeMapRef.current = saved;
+            setRouteMap(saved);
+          }).catch(() => {});
+        }
+      } catch (err) {
+        if (!cancelled && gen === mapEditGenRef.current) {
+          addToastRef.current?.(`โหลดแผนที่ไม่สำเร็จ: ${err.message}`, true);
+        }
+      } finally {
+        if (!cancelled && gen === mapEditGenRef.current) setMapLoading(false);
       }
     }
     loadMap();

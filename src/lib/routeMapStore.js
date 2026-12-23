@@ -30,8 +30,12 @@ function normalizeMap(row, eventId, categoryId) {
 }
 
 async function readCache(eventId, categoryId) {
-  const cached = await idbGet(routeMapCacheKey(eventId, categoryId));
-  return cached ? normalizeMap(cached, eventId, categoryId) : null;
+  try {
+    const cached = await idbGet(routeMapCacheKey(eventId, categoryId));
+    return cached ? normalizeMap(cached, eventId, categoryId) : null;
+  } catch {
+    return null;
+  }
 }
 
 async function writeCache(map) {
