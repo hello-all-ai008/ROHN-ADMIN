@@ -55,6 +55,20 @@ describe('computePinDistances', () => {
     expect(result.totalKm).toBeCloseTo(result.rows[1].segmentKm, 5);
   });
 
+  test('keeps a loop finish on the later visit of the same place', () => {
+    const loop = [START, MID, END, MID, START];
+    const result = computePinDistances(stations, {
+      start: START,
+      cp1: MID,
+      fin: START,
+    }, loop);
+    const loopKm = haversineKm(START, MID) + haversineKm(MID, END) + haversineKm(END, MID) + haversineKm(MID, START);
+    expect(result.rows[0].cumulativeKm).toBeLessThan(0.05);
+    expect(result.rows[2].cumulativeKm).toBeGreaterThan(result.rows[1].cumulativeKm);
+    expect(result.rows[2].cumulativeKm).toBeCloseTo(loopKm, 1);
+    expect(result.rows[2].segmentKm).toBeGreaterThan(1);
+  });
+
   test('uses GPX along-track distance from the route start', () => {
     const result = computePinDistances(stations, {
       start: START,

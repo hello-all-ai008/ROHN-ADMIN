@@ -167,12 +167,10 @@ export default function GpsRouteMap({
           pointsRef.current
         );
         const row = live.rows.find((item) => item.station.id === station.id);
-        marker.setIcon(L.divIcon({
-          className: 'rm-pin-wrap',
-          html: markerHtml(station, stats.passed, stats.inSegment, color, row),
-          iconSize: [148, 68],
-          iconAnchor: [74, 68],
-        }));
+        const iconEl = marker.getElement();
+        if (iconEl) {
+          iconEl.innerHTML = markerHtml(station, stats.passed, stats.inSegment, color, row);
+        }
       });
       marker.on('dragend', () => {
         const latlng = marker.getLatLng();

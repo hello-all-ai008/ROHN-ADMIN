@@ -26,24 +26,30 @@ function projectOnSegment(point, start, end) {
   };
 }
 
-export function distanceAlongRouteKm(point, routePoints) {
+export function distanceAlongRouteKm(point, routePoints, minAlongKm = 0) {
   if (!point || !Array.isArray(routePoints) || routePoints.length === 0) return null;
   if (routePoints.length === 1) return haversineKm(point, routePoints[0]);
 
+  const minAlong = Number.isFinite(minAlongKm) ? minAlongKm : 0;
   let walked = 0;
-  let best = { offset: Infinity, along: 0 };
+  let best = null;
+  let bestAny = { offset: Infinity, along: 0 };
   for (let i = 1; i < routePoints.length; i += 1) {
     const start = routePoints[i - 1];
     const end = routePoints[i];
     const projected = projectOnSegment(point, start, end);
     const offset = haversineKm(point, projected);
     const segmentKm = haversineKm(start, end);
-    if (offset < best.offset) {
-      best = { offset, along: walked + segmentKm * projected.t };
+    const along = walked + segmentKm * projected.t;
+    if (offset < bestAny.offset) bestAny = { offset, along };
+    if (along + 0.02 >= minAlong) {
+      const closer = !best || offset < best.offset - 1e-6;
+      const samePlaceEarlier = best && Math.abs(offset - best.offset) <= 1e-6 && along < best.along;
+      if (closer || samePlaceEarlier) best = { offset, along };
     }
     walked += segmentKm;
   }
-  return best.along;
+  return (best || bestAny).along;
 }
 
 function pinnedStations(stations, pins) {
@@ -66,7 +72,7 @@ export function computePinDistances(stations, pins, routePoints) {
     let cumulativeKm = 0;
     let segmentKm = 0;
     if (useGpx) {
-      cumulativeKm = distanceAlongRouteKm(pin, routePoints) || 0;
+      cumulativeKm = distanceAlongRouteKm(pin, routePoints, previousAlong || 0) || 0;
       segmentKm = previousAlong == null ? 0 : Math.max(0, cumulativeKm - previousAlong);
       previousAlong = cumulativeKm;
     } else if (index > 0) {
