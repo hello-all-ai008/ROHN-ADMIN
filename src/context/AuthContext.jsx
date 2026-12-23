@@ -16,6 +16,16 @@ const MESSAGES = {
 
 const MIN_PIN_LENGTH = 4;
 const MAX_PIN_LENGTH = 12;
+const STAFF_PROFILE_CACHE_KEY = 'trail_cached_staff_profile';
+
+function readCachedStaffProfile(userId) {
+  try {
+    const cached = JSON.parse(localStorage.getItem(STAFF_PROFILE_CACHE_KEY) || 'null');
+    return cached?.user_id === userId ? cached : null;
+  } catch {
+    return null;
+  }
+}
 
 function messageForError(error) {
   const code = error?.code || error?.error || '';
@@ -62,10 +72,13 @@ export function AuthProvider({ children }) {
         .order('id', { ascending: true });
 
       if (error) throw error;
-      if (isMountedRef.current) setStaff(pickPrimaryStaffRow(data));
+      const primary = pickPrimaryStaffRow(data);
+      if (isMountedRef.current) setStaff(primary);
+      if (primary) localStorage.setItem(STAFF_PROFILE_CACHE_KEY, JSON.stringify(primary));
+      else localStorage.removeItem(STAFF_PROFILE_CACHE_KEY);
     } catch (err) {
       console.error('Load staff profile failed:', err);
-      if (isMountedRef.current) setStaff(null);
+      if (isMountedRef.current) setStaff(readCachedStaffProfile(userId));
     } finally {
       if (isMountedRef.current) setStaffLoadedFor(userId);
     }
@@ -196,6 +209,7 @@ export function AuthProvider({ children }) {
       setSession(null);
       setStaff(null);
       setStaffLoadedFor(null);
+      localStorage.removeItem(STAFF_PROFILE_CACHE_KEY);
     }
   }, []);
 
