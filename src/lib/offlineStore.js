@@ -13,6 +13,7 @@ export const CACHE_KEYS = {
   categories: (eventId) => `cachedCategories:${eventId}`,
   categoryCheckpoints: (eventId) => `cachedCategoryCheckpoints:${eventId}`,
   synced: (eventId) => `cachedSynced:${eventId}`,
+  routeMap: (eventId, categoryId) => `cachedRouteMap:${eventId}:${categoryId || 'event'}`,
 };
 
 const LS_PENDING = 'trail_pending_sync_queue';

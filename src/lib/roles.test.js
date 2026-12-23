@@ -89,6 +89,8 @@ describe('canAccessRoute', () => {
   test('lets ADMIN open an admin-only route', () => {
     expect(canAccessRoute(ROLES.ADMIN, '/staff')).toBe(true);
     expect(canAccessRoute(ROLES.ADMIN, '/events')).toBe(true);
+    expect(canAccessRoute(ROLES.ADMIN, '/route-map')).toBe(true);
+    expect(canAccessRoute(ROLES.VOLUNTEER, '/route-map')).toBe(false);
   });
 
   test('refuses VOLUNTEER on an admin-only route', () => {
