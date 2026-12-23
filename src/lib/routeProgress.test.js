@@ -105,4 +105,10 @@ describe('runnerBelongsToCategory', () => {
     expect(runnerBelongsToCategory({ cat: '5 KM : Soft Rock' }, softRock)).toBe(true);
     expect(runnerBelongsToCategory({ cat: '25 KM : Soft Rock Trail' }, softRock)).toBe(false);
   });
+
+  test('does not match the same category name at a different distance', () => {
+    const tenK = { id: 'cat-10', name: 'Soft Rock', distance_km: 10, unit: 'KM' };
+    expect(runnerBelongsToCategory({ cat_name: 'Soft Rock', cat: '10 KM : Soft Rock' }, tenK)).toBe(true);
+    expect(runnerBelongsToCategory({ cat_name: 'Soft Rock', cat: '5 KM : Soft Rock', distance: 5 }, tenK)).toBe(false);
+  });
 });

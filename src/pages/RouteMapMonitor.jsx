@@ -173,16 +173,17 @@ export default function RouteMapMonitor() {
     async function loadMap() {
       if (!selectedEventId) return;
       const categoryId = categoryFilter === 'ALL' ? null : categoryFilter;
-      const { map, source } = await loadRouteMap({ supabase, eventId: selectedEventId, categoryId });
-      if (cancelled) return;
       const gen = ++mapEditGenRef.current;
+      const { map, source, flushMap } = await loadRouteMap({ supabase, eventId: selectedEventId, categoryId });
+      if (cancelled || gen !== mapEditGenRef.current) return;
       routeMapRef.current = map;
       setRouteMap(map);
       setMode(map.route_points?.length ? 'gps' : 'schematic');
       setSelectedStation(null);
-      if (source === 'cache-dirty') {
-        saveRouteMap({ supabase, map }).then(({ map: saved }) => {
+      if (source === 'cache-dirty' || source === 'cache-event-dirty') {
+        saveRouteMap({ supabase, map: flushMap || map }).then(({ map: saved }) => {
           if (cancelled || gen !== mapEditGenRef.current) return;
+          if (source === 'cache-event-dirty') return;
           routeMapRef.current = saved;
           setRouteMap(saved);
         }).catch(() => {});

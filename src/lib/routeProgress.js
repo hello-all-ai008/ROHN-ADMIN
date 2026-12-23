@@ -7,15 +7,28 @@ function normalizeLabel(value) {
   return String(value || '').trim().toLowerCase();
 }
 
+function runnerDistanceKm(runner) {
+  if (runner?.distance != null && runner.distance !== '') {
+    const value = Number(runner.distance);
+    if (Number.isFinite(value)) return value;
+  }
+  const match = String(runner?.cat || '').match(/^([\d.]+)\s*[a-zA-Z]+/);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return Number.isFinite(value) ? value : null;
+}
+
 export function runnerBelongsToCategory(runner, category) {
   if (!category) return true;
   if (runner.category_id) return runner.category_id === category.id;
 
   const catName = normalizeLabel(category.name);
   const labels = [runner.cat_name, runner.cat].map(normalizeLabel).filter(Boolean);
-  if (catName && labels.includes(catName)) return true;
+  const runnerDist = runnerDistanceKm(runner);
+  const categoryDist = category.distance_km != null ? Number(category.distance_km) : null;
+  if (runnerDist != null && categoryDist != null && runnerDist !== categoryDist) return false;
 
-  if (category.distance_km != null && catName) {
+  if (categoryDist != null && catName) {
     const unit = normalizeLabel(category.unit || 'km');
     const formatted = [
       `${category.distance_km} ${unit} : ${catName}`,
@@ -23,7 +36,8 @@ export function runnerBelongsToCategory(runner, category) {
     ];
     if (labels.some((label) => formatted.includes(label))) return true;
   }
-  return false;
+
+  return Boolean(catName) && labels.includes(catName);
 }
 
 function stationFromCheckpoint(cp, stationsById) {
