@@ -17,7 +17,8 @@ import {
   Trophy,
   SlidersHorizontal,
   MonitorPlay,
-  Printer
+  Printer,
+  MapPinned
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useRace } from '../context/RaceContext';
@@ -62,6 +63,7 @@ const NAV_GROUPS = [
     items: [
       { to: '/dashboard', label: 'สรุปผลทั้งหมด', mobileLabel: 'สรุปผลทั้งหมด', Icon: LayoutDashboard },
       { to: '/leaderboard', label: 'Live Leaderboard', mobileLabel: 'Live Leaderboard', Icon: Trophy },
+      { to: '/route-map', label: 'แผนที่เส้นทาง', mobileLabel: 'แผนที่เส้นทาง', Icon: MapPinned },
       { to: '/print-eslip', label: 'พิมพ์ใบ E-Slip', mobileLabel: 'พิมพ์ E-Slip', Icon: Printer },
     ],
   },
