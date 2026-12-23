@@ -82,6 +82,23 @@ describe('computePinDistances', () => {
     expect(result.rows[2].segmentKm).toBeGreaterThan(1);
   });
 
+  test('does not walk a later pin forward along short GPX steps', () => {
+    const dense = [];
+    for (let i = 0; i <= 20; i += 1) {
+      dense.push({ lat: START.lat + (END.lat - START.lat) * (i / 20), lng: START.lng + (END.lng - START.lng) * (i / 20) });
+    }
+    const result = computePinDistances(stations, {
+      start: START,
+      cp1: MID,
+      fin: END,
+    }, dense);
+    const midKm = haversineKm(START, MID);
+    const endKm = haversineKm(START, END);
+    expect(result.rows[1].cumulativeKm).toBeCloseTo(midKm, 1);
+    expect(result.rows[1].cumulativeKm).toBeLessThan(endKm - 0.5);
+    expect(result.rows[2].cumulativeKm).toBeCloseTo(endKm, 1);
+  });
+
   test('uses GPX along-track distance from the route start', () => {
     const result = computePinDistances(stations, {
       start: START,
