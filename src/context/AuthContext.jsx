@@ -75,6 +75,7 @@ export function AuthProvider({ children }) {
       const primary = pickPrimaryStaffRow(data);
       if (isMountedRef.current) setStaff(primary);
       if (primary) localStorage.setItem(STAFF_PROFILE_CACHE_KEY, JSON.stringify(primary));
+      else localStorage.removeItem(STAFF_PROFILE_CACHE_KEY);
     } catch (err) {
       console.error('Load staff profile failed:', err);
       if (isMountedRef.current) setStaff(readCachedStaffProfile(userId));

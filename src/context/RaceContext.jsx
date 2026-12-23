@@ -7,7 +7,6 @@ import { pushScanViaRpc } from '../lib/scanSync';
 import { fetchAllRows } from '../lib/supabaseFetch';
 import { normalizeScannedBib, smartFindRunner } from '../lib/bibUtils';
 import { CACHE_KEYS, idbGet, idbSet, migrateLocalStorageToIndexedDb } from '../lib/offlineStore';
-import { restoreDeadLetters } from '../lib/queueRecovery';
 import SyncQueuePanel from '../components/SyncQueuePanel';
 
 const RaceContext = createContext();
@@ -95,6 +94,15 @@ export function RaceProvider({ children }) {
   const runnersRef = useRef(runners);
   runnersRef.current = runners;
   const [checkpoints, setCheckpoints] = useState(CHECKPOINTS);
+  const checkpointsRef = useRef(checkpoints);
+  checkpointsRef.current = checkpoints;
+  const runnerCacheChainRef = useRef(Promise.resolve());
+  const persistRunnersCache = (eventId, nextRunners) => {
+    if (!eventId) return;
+    runnerCacheChainRef.current = runnerCacheChainRef.current
+      .then(() => idbSet(CACHE_KEYS.runners(eventId), nextRunners))
+      .catch(() => {});
+  };
   const [scanLog, setScanLog] = useState(() => {
     try {
       const saved = localStorage.getItem('trail_scan_log');
@@ -449,9 +457,10 @@ export function RaceProvider({ children }) {
     return true;
   };
 
-  const applyCachedEvents = async () => {
+  const applyCachedEvents = async (isActive = () => true) => {
     try {
       const evs = await idbGet(CACHE_KEYS.events);
+      if (!isActive()) return false;
       if (!Array.isArray(evs) || evs.length === 0) return false;
       setEvents(evs);
       setSelectedEventId(prev => prev || evs[0].id);
@@ -481,12 +490,12 @@ export function RaceProvider({ children }) {
         if (error) {
           console.error('Fetch events failed:', error);
           if (isAuthError(error)) {
-            if (!(await applyCachedEvents())) {
+            if (!(await applyCachedEvents(() => isActive)) && isActive) {
               addToast('ไม่มีสิทธิ์เข้าถึงข้อมูลงานวิ่ง กรุณาเข้าสู่ระบบใหม่อีกครั้ง', true);
             }
             return;
           }
-          if (!(await applyCachedEvents()) && !loadSeedDataForDev()) {
+          if (!(await applyCachedEvents(() => isActive)) && isActive && !loadSeedDataForDev()) {
             addToast('โหลดรายการงานวิ่งไม่สำเร็จ และยังไม่มีข้อมูลในเครื่อง', true);
           }
           return;
@@ -501,14 +510,14 @@ export function RaceProvider({ children }) {
 
         // Authenticated but nothing visible: RLS answers a denied SELECT with an
         // empty list rather than an error, so this must not seed either.
-        if (!(await applyCachedEvents())) {
+        if (!(await applyCachedEvents(() => isActive)) && isActive) {
           setEvents([]);
           addToast('ไม่พบงานวิ่งที่บัญชีนี้เข้าถึงได้ กรุณาติดต่อผู้ดูแลระบบ', true);
         }
       } catch (err) {
         console.error('Network error fetching events:', err);
         if (!isActive) return;
-        if (!(await applyCachedEvents()) && !loadSeedDataForDev()) {
+        if (!(await applyCachedEvents(() => isActive)) && isActive && !loadSeedDataForDev()) {
           addToast('เชื่อมต่อฐานข้อมูลไม่ได้ และยังไม่มีข้อมูลงานวิ่งในเครื่อง', true);
         }
       }
@@ -559,10 +568,11 @@ export function RaceProvider({ children }) {
       // Step 1: Categories & Checkpoint Mapping
       setPreloadProgress(25);
       setPreloadStatusText('กำลังดาวน์โหลดระยะทางและเวลา Cutoff...');
-      const { data: catData } = await supabase
+      const { data: catData, error: catError } = await supabase
         .from('categories')
         .select('*')
         .eq('event_id', targetEventId);
+      if (catError) throw catError;
 
       const loadedCats = catData || [];
       setCategories(loadedCats);
@@ -571,16 +581,20 @@ export function RaceProvider({ children }) {
       let mappedCheckpoints = [];
       if (loadedCats.length > 0) {
         const catIds = loadedCats.map(c => c.id).filter(Boolean);
-        const { data: cpData } = await supabase
+        const { data: cpData, error: cpError } = await supabase
           .from('checkpoint')
           .select(`
             id, category_id, station_id, sequence_order, cutoff_time,
             stations ( name, type )
           `)
           .in('category_id', catIds);
+        if (cpError) throw cpError;
         mappedCheckpoints = cpData || [];
         setCategoryCheckpoints(mappedCheckpoints);
         await idbSet(CACHE_KEYS.categoryCheckpoints(targetEventId), mappedCheckpoints);
+      } else {
+        setCategoryCheckpoints([]);
+        await idbSet(CACHE_KEYS.categoryCheckpoints(targetEventId), []);
       }
 
       const catMap = {};
@@ -664,7 +678,7 @@ export function RaceProvider({ children }) {
         });
 
         setRunners(formatted);
-        await idbSet(CACHE_KEYS.runners(targetEventId), formatted);
+        persistRunnersCache(targetEventId, formatted);
       }
 
       // Step 4: Finalize & Cache Staff
@@ -856,23 +870,39 @@ export function RaceProvider({ children }) {
     setPendingSyncQueue([]);
   }, [persistPendingQueue]);
 
-  const retryDeadLetterItem = useCallback(async (id) => {
-    const next = restoreDeadLetters(deadLetterQueueRef.current, pendingQueueRef.current, [id]);
-    persistPendingQueue(next.pending);
-    await persistDeadLetterQueue(next.deadLetters);
-    setPendingSyncQueue(next.pending);
-    setDeadLetterQueue(next.deadLetters);
-    addToast('ย้ายรายการกลับเข้าคิวส่งแล้ว', false);
-  }, [addToast, persistDeadLetterQueue, persistPendingQueue]);
+  const retryDeadLetters = useCallback((ids = null) => {
+    const deadNow = deadLetterQueueRef.current || [];
+    const idSet = ids == null ? null : new Set(ids);
+    const moving = deadNow.filter((item) => idSet == null || idSet.has(item?.id));
+    if (moving.length === 0) return;
 
-  const retryAllDeadLetters = useCallback(async () => {
-    const next = restoreDeadLetters(deadLetterQueueRef.current, pendingQueueRef.current);
-    persistPendingQueue(next.pending);
-    await persistDeadLetterQueue(next.deadLetters);
-    setPendingSyncQueue(next.pending);
-    setDeadLetterQueue(next.deadLetters);
+    setDeadLetterQueue((prev) => {
+      const nextDead = prev.filter((item) => !(idSet == null || idSet.has(item?.id)));
+      persistDeadLetterQueue(nextDead).catch((err) => {
+        console.warn('Failed to persist dead-letter queue:', err);
+      });
+      return nextDead;
+    });
+    setPendingSyncQueue((prev) => {
+      const pendingIds = new Set(prev.map((item) => item?.id).filter(Boolean));
+      const restored = moving
+        .filter((item) => item?.id && !pendingIds.has(item.id))
+        .map((item) => ({ ...item, attempts: 0 }));
+      const nextPending = [...prev, ...restored];
+      persistPendingQueue(nextPending);
+      return nextPending;
+    });
+  }, [persistDeadLetterQueue, persistPendingQueue]);
+
+  const retryDeadLetterItem = useCallback((id) => {
+    retryDeadLetters([id]);
+    addToast('ย้ายรายการกลับเข้าคิวส่งแล้ว', false);
+  }, [addToast, retryDeadLetters]);
+
+  const retryAllDeadLetters = useCallback(() => {
+    retryDeadLetters();
     addToast('ย้ายรายการที่ส่งไม่สำเร็จกลับเข้าคิวแล้ว', false);
-  }, [addToast, persistDeadLetterQueue, persistPendingQueue]);
+  }, [addToast, retryDeadLetters]);
 
   useEffect(() => {
     if (!selectedEventId || !offlineStoreReady) return;
@@ -892,7 +922,11 @@ export function RaceProvider({ children }) {
         if (Array.isArray(cachedStations) && cachedStations.length > 0) setCheckpoints(cachedStations);
         if (Array.isArray(cachedRunners)) {
           setRunners(cachedRunners);
-          syncRunnerScansToLog(cachedRunners, Array.isArray(cachedStations) ? cachedStations : checkpoints);
+          runnersRef.current = cachedRunners;
+          syncRunnerScansToLog(
+            cachedRunners,
+            Array.isArray(cachedStations) ? cachedStations : checkpointsRef.current
+          );
         }
       } catch (err) {
         console.warn('Cache hydrate error:', err);
@@ -986,7 +1020,7 @@ export function RaceProvider({ children }) {
           });
           latestRunners = formatted;
           setRunners(formatted);
-          idbSet(CACHE_KEYS.runners(selectedEventId), formatted).catch(() => {});
+          persistRunnersCache(selectedEventId, formatted);
           setLastSyncedTime(Date.now());
           syncRunnerScansToLog(formatted, checkpoints);
         }
@@ -1018,7 +1052,7 @@ export function RaceProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, [selectedEventId, offlineStoreReady, syncRunnerScansToLog]);
+  }, [selectedEventId, offlineStoreReady]);
 
   const showConfirm = useCallback((title, message) => {
     return new Promise((resolve) => {
@@ -1067,7 +1101,7 @@ export function RaceProvider({ children }) {
       const next = prev.map(r => (String(r.bib).trim() === String(updatedRunner.bib).trim() || (updatedRunner.id && r.id === updatedRunner.id)) ? { ...r, ...updatedRunner } : r);
       runnersRef.current = next;
       if (selectedEventId) {
-        idbSet(CACHE_KEYS.runners(selectedEventId), next).catch(() => {});
+        persistRunnersCache(selectedEventId, next);
       }
       return next;
     });

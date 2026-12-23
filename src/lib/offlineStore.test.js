@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import {
   CACHE_KEYS,
+  closeOfflineDbConnection,
   idbGet,
   idbSet,
   migrateLocalStorageToIndexedDb,
@@ -32,6 +33,14 @@ describe('offlineStore', () => {
 
   test('returns undefined for a missing key', async () => {
     await expect(idbGet('missing')).resolves.toBeUndefined();
+  });
+
+  test('reopens IndexedDB after the cached connection is closed', async () => {
+    await idbSet(CACHE_KEYS.pending, [{ id: 'scan_1', bib: '1001' }]);
+    await closeOfflineDbConnection();
+    await expect(idbGet(CACHE_KEYS.pending)).resolves.toEqual([{ id: 'scan_1', bib: '1001' }]);
+    await idbSet(CACHE_KEYS.pending, [{ id: 'scan_2', bib: '1002' }]);
+    await expect(idbGet(CACHE_KEYS.pending)).resolves.toEqual([{ id: 'scan_2', bib: '1002' }]);
   });
 });
 

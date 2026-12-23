@@ -19,7 +19,7 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: ['favicon.svg', 'LOGO/logo-rohn-pic.png'],
         manifest: {
           name: 'ROHN Race Timing',

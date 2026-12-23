@@ -44,13 +44,18 @@ export default function QueueStatusBadge({
             {pendingOfflineText(pendingCount, networkMode)}
           </span>
         )
+      ) : deadCount > 0 ? (
+        <span className="db-sync-badge err" style={{ fontSize: '11px', padding: '3px 8px' }}>
+          <AlertTriangle size={11} />
+          ส่งไม่สำเร็จ ({deadCount})
+        </span>
       ) : (
         <span className="db-sync-badge synced" style={{ fontSize: '11px', padding: '3px 8px' }}>
           <CheckCircle2 size={11} />
           {idleText(networkMode)}
         </span>
       )}
-      {deadCount > 0 && (
+      {pendingCount > 0 && deadCount > 0 && (
         <span className="db-sync-badge err" style={{ fontSize: '11px', padding: '3px 8px' }}>
           <AlertTriangle size={11} />
           ส่งไม่สำเร็จ ({deadCount})

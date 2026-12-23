@@ -43,7 +43,17 @@ function openDb() {
         const db = request.result;
         if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
       };
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onclose = () => {
+          dbPromise = null;
+        };
+        db.onversionchange = () => {
+          db.close();
+          dbPromise = null;
+        };
+        resolve(db);
+      };
       request.onerror = () => {
         dbPromise = null;
         reject(request.error);
@@ -53,24 +63,40 @@ function openDb() {
   return dbPromise;
 }
 
+async function withDb(run) {
+  try {
+    return await run(await openDb());
+  } catch (err) {
+    dbPromise = null;
+    return run(await openDb());
+  }
+}
+
 export function resetOfflineDbConnection() {
   dbPromise = null;
 }
 
 export async function idbGet(key) {
-  const db = await openDb();
-  return requestToPromise(db.transaction(STORE, 'readonly').objectStore(STORE).get(key));
+  return withDb((db) => requestToPromise(db.transaction(STORE, 'readonly').objectStore(STORE).get(key)));
 }
 
 export async function idbSet(key, value) {
-  const db = await openDb();
-  const tx = db.transaction(STORE, 'readwrite');
-  tx.objectStore(STORE).put(value, key);
-  await new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+  return withDb(async (db) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(value, key);
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
   });
+}
+
+export async function closeOfflineDbConnection() {
+  if (!dbPromise) return;
+  const db = await dbPromise;
+  db.close();
+  dbPromise = null;
 }
 
 function parseJson(raw, fallback) {
