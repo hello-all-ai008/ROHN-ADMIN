@@ -31,6 +31,7 @@ export default function GpsRouteMap({
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
+  const fittedKeyRef = useRef('');
   const pinModeRef = useRef(pinMode);
   const selectedStationRef = useRef(selectedStationId);
   const onPinRef = useRef(onPin);
@@ -120,8 +121,14 @@ export default function GpsRouteMap({
       bounds.push([pin.lat, pin.lng]);
     });
 
-    if (bounds.length > 0) {
+    const fitKey = JSON.stringify({
+      points: line,
+      pins: pins || {},
+      stations: (stations || []).map((st) => st.id),
+    });
+    if (bounds.length > 0 && fitKey !== fittedKeyRef.current) {
       map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16 });
+      fittedKeyRef.current = fitKey;
     }
     setTimeout(() => map.invalidateSize(), 40);
   }, [points, stations, pins, progressByStation, routeColor, pinMode]);

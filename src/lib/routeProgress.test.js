@@ -4,6 +4,7 @@ import {
   computeCheckpointProgress,
   furthestPassedIndex,
   hasPassedStation,
+  runnerBelongsToCategory,
 } from './routeProgress';
 
 const START = { id: 'st-start', name: 'Start', type: 'START', sequence_order: 1 };
@@ -75,5 +76,26 @@ describe('computeCheckpointProgress', () => {
     expect(hasPassedStation(skipped, CP1)).toBe(false);
     const { segments } = computeCheckpointProgress([skipped], ROUTE);
     expect(segments[2].runners.map((r) => r.bib)).toEqual(['2001']);
+  });
+
+  test('counts check-in as passing START when cps has no START scan', () => {
+    const checkedIn = runner({
+      bib: '3001',
+      registration_status: 'CHECKED_IN',
+      checked_in_at: '2026-12-23T00:10:00.000Z',
+    });
+    expect(hasPassedStation(checkedIn, START)).toBe(true);
+    const { nodes, segments } = computeCheckpointProgress([checkedIn], ROUTE);
+    expect(nodes[0].passed.map((r) => r.bib)).toEqual(['3001']);
+    expect(segments[0].runners.map((r) => r.bib)).toEqual(['3001']);
+  });
+});
+
+describe('runnerBelongsToCategory', () => {
+  test('does not treat 25K as a match for category 5K', () => {
+    const fiveK = { id: 'cat-5', name: '5K' };
+    expect(runnerBelongsToCategory({ cat: '25K' }, fiveK)).toBe(false);
+    expect(runnerBelongsToCategory({ cat: '5K' }, fiveK)).toBe(true);
+    expect(runnerBelongsToCategory({ category_id: 'cat-25', cat: '5K' }, fiveK)).toBe(false);
   });
 });

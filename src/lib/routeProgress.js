@@ -5,10 +5,10 @@ export function isMonitorRunner(runner) {
 
 export function runnerBelongsToCategory(runner, category) {
   if (!category) return true;
-  if (runner.category_id && runner.category_id === category.id) return true;
-  const runnerCat = String(runner.cat || runner.category_id || '').trim().toLowerCase();
+  if (runner.category_id) return runner.category_id === category.id;
+  const runnerCat = String(runner.cat || '').trim().toLowerCase();
   const catName = String(category.name || '').trim().toLowerCase();
-  return Boolean(catName) && runnerCat.includes(catName);
+  return Boolean(catName) && runnerCat === catName;
 }
 
 function stationFromCheckpoint(cp, stationsById) {
@@ -44,6 +44,13 @@ export function buildEventRoute(stations) {
     }));
 }
 
+function checkedInTime(runner) {
+  if (runner.checkin) return runner.checkin;
+  if (runner.checked_in_at) return runner.checked_in_at;
+  if (runner.registration_status === 'CHECKED_IN') return runner.checked_in_at || 'checked-in';
+  return null;
+}
+
 export function passTimeAt(runner, station) {
   if (!runner || !station) return null;
   if (station.type === 'FINISH') {
@@ -51,7 +58,9 @@ export function passTimeAt(runner, station) {
     return finish == null || finish === '' ? null : finish;
   }
   const value = runner.cps?.[station.id] ?? runner.cps?.[station.name];
-  return value == null || value === '' ? null : value;
+  if (value != null && value !== '') return value;
+  if (station.type === 'START') return checkedInTime(runner);
+  return null;
 }
 
 export function hasPassedStation(runner, station) {

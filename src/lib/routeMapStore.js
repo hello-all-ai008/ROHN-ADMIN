@@ -11,6 +11,7 @@ function emptyMap(eventId, categoryId) {
     route_points: [],
     route_meta: {},
     cp_pins: {},
+    dirty: false,
   };
 }
 
@@ -24,6 +25,7 @@ function normalizeMap(row, eventId, categoryId) {
     route_meta: row.route_meta && typeof row.route_meta === 'object' ? row.route_meta : {},
     cp_pins: row.cp_pins && typeof row.cp_pins === 'object' ? row.cp_pins : {},
     updated_at: row.updated_at || null,
+    dirty: Boolean(row.dirty),
   };
 }
 
@@ -48,10 +50,15 @@ async function fetchRemote(supabase, eventId, categoryId) {
 }
 
 export async function loadRouteMap({ supabase, eventId, categoryId }) {
-  if (!eventId) return emptyMap(eventId, categoryId);
+  if (!eventId) return { map: emptyMap(eventId, categoryId), source: 'empty' };
+
+  const cached = await readCache(eventId, categoryId);
 
   try {
     const remote = await fetchRemote(supabase, eventId, categoryId);
+    if (cached?.dirty) {
+      return { map: cached, source: 'cache-dirty' };
+    }
     if (remote) {
       const map = normalizeMap(remote, eventId, categoryId);
       await writeCache(map);
@@ -60,7 +67,7 @@ export async function loadRouteMap({ supabase, eventId, categoryId }) {
     if (categoryId) {
       const eventRemote = await fetchRemote(supabase, eventId, null);
       if (eventRemote) {
-        const map = normalizeMap({ ...eventRemote, category_id: categoryId }, eventId, categoryId);
+        const map = normalizeMap({ ...eventRemote, category_id: categoryId, dirty: false }, eventId, categoryId);
         return { map, source: 'remote-event' };
       }
     }
@@ -68,7 +75,6 @@ export async function loadRouteMap({ supabase, eventId, categoryId }) {
     // Table may not exist yet, or the device is offline.
   }
 
-  const cached = await readCache(eventId, categoryId);
   if (cached) return { map: cached, source: 'cache' };
   if (categoryId) {
     const eventCached = await readCache(eventId, null);
@@ -82,7 +88,41 @@ export async function loadRouteMap({ supabase, eventId, categoryId }) {
   return { map: emptyMap(eventId, categoryId), source: 'empty' };
 }
 
-export async function saveRouteMap({ supabase, map }) {
+let saveChain = Promise.resolve();
+
+async function writeRemote(supabase, payload) {
+  const existing = await fetchRemote(supabase, payload.event_id, payload.category_id);
+  if (existing?.id) {
+    const { data, error } = await supabase
+      .from('route_maps')
+      .update(payload)
+      .eq('id', existing.id)
+      .select('id, event_id, category_id, route_points, route_meta, cp_pins, updated_at')
+      .maybeSingle();
+    if (error) throw error;
+    return data;
+  }
+
+  const inserted = await supabase
+    .from('route_maps')
+    .insert(payload)
+    .select('id, event_id, category_id, route_points, route_meta, cp_pins, updated_at')
+    .maybeSingle();
+  if (!inserted.error) return inserted.data;
+
+  const raced = await fetchRemote(supabase, payload.event_id, payload.category_id);
+  if (!raced?.id) throw inserted.error;
+  const { data, error } = await supabase
+    .from('route_maps')
+    .update(payload)
+    .eq('id', raced.id)
+    .select('id, event_id, category_id, route_points, route_meta, cp_pins, updated_at')
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+async function saveRouteMapNow({ supabase, map }) {
   const payload = {
     event_id: map.event_id,
     category_id: map.category_id || null,
@@ -91,40 +131,25 @@ export async function saveRouteMap({ supabase, map }) {
     cp_pins: map.cp_pins || {},
     updated_at: new Date().toISOString(),
   };
-  const cached = normalizeMap({ ...map, ...payload }, map.event_id, map.category_id);
+  const cached = normalizeMap({ ...map, ...payload, dirty: true }, map.event_id, map.category_id);
   await writeCache(cached);
 
   try {
-    const existing = await fetchRemote(supabase, payload.event_id, payload.category_id);
-    if (existing?.id) {
-      const { data, error } = await supabase
-        .from('route_maps')
-        .update(payload)
-        .eq('id', existing.id)
-        .select('id, event_id, category_id, route_points, route_meta, cp_pins, updated_at')
-        .maybeSingle();
-      if (error) throw error;
-      if (data) {
-        const saved = normalizeMap(data, map.event_id, map.category_id);
-        await writeCache(saved);
-        return { map: saved, persisted: 'remote' };
-      }
-    } else {
-      const { data, error } = await supabase
-        .from('route_maps')
-        .insert(payload)
-        .select('id, event_id, category_id, route_points, route_meta, cp_pins, updated_at')
-        .maybeSingle();
-      if (error) throw error;
-      if (data) {
-        const saved = normalizeMap(data, map.event_id, map.category_id);
-        await writeCache(saved);
-        return { map: saved, persisted: 'remote' };
-      }
+    const data = await writeRemote(supabase, payload);
+    if (data) {
+      const saved = normalizeMap({ ...data, dirty: false }, map.event_id, map.category_id);
+      await writeCache(saved);
+      return { map: saved, persisted: 'remote' };
     }
   } catch {
     return { map: cached, persisted: 'cache' };
   }
 
   return { map: cached, persisted: 'cache' };
+}
+
+export function saveRouteMap(args) {
+  const run = saveChain.then(() => saveRouteMapNow(args), () => saveRouteMapNow(args));
+  saveChain = run.then(() => undefined, () => undefined);
+  return run;
 }
