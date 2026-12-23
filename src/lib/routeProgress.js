@@ -3,12 +3,27 @@ export function isMonitorRunner(runner) {
   return bib !== 'RUNNER_CONFIG' && !bib.startsWith('__');
 }
 
+function normalizeLabel(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
 export function runnerBelongsToCategory(runner, category) {
   if (!category) return true;
   if (runner.category_id) return runner.category_id === category.id;
-  const runnerCat = String(runner.cat || '').trim().toLowerCase();
-  const catName = String(category.name || '').trim().toLowerCase();
-  return Boolean(catName) && runnerCat === catName;
+
+  const catName = normalizeLabel(category.name);
+  const labels = [runner.cat_name, runner.cat].map(normalizeLabel).filter(Boolean);
+  if (catName && labels.includes(catName)) return true;
+
+  if (category.distance_km != null && catName) {
+    const unit = normalizeLabel(category.unit || 'km');
+    const formatted = [
+      `${category.distance_km} ${unit} : ${catName}`,
+      `${category.distance_km}${unit} : ${catName}`,
+    ];
+    if (labels.some((label) => formatted.includes(label))) return true;
+  }
+  return false;
 }
 
 function stationFromCheckpoint(cp, stationsById) {

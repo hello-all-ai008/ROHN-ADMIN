@@ -40,7 +40,13 @@ export default function RouteMapMonitor() {
   const [selectedStation, setSelectedStation] = useState(null);
   const fileRef = useRef(null);
   const routeMapRef = useRef(null);
+  const selectedEventIdRef = useRef(selectedEventId);
+  const categoryFilterRef = useRef(categoryFilter);
+  const routeRef = useRef([]);
+  const mapEditGenRef = useRef(0);
   routeMapRef.current = routeMap;
+  selectedEventIdRef.current = selectedEventId;
+  categoryFilterRef.current = categoryFilter;
 
   const selectedCategory = useMemo(
     () => categories.find((cat) => cat.id === categoryFilter) || null,
@@ -169,13 +175,14 @@ export default function RouteMapMonitor() {
       const categoryId = categoryFilter === 'ALL' ? null : categoryFilter;
       const { map, source } = await loadRouteMap({ supabase, eventId: selectedEventId, categoryId });
       if (cancelled) return;
+      const gen = ++mapEditGenRef.current;
       routeMapRef.current = map;
       setRouteMap(map);
       setMode(map.route_points?.length ? 'gps' : 'schematic');
       setSelectedStation(null);
       if (source === 'cache-dirty') {
         saveRouteMap({ supabase, map }).then(({ map: saved }) => {
-          if (cancelled) return;
+          if (cancelled || gen !== mapEditGenRef.current) return;
           routeMapRef.current = saved;
           setRouteMap(saved);
         }).catch(() => {});
@@ -197,6 +204,7 @@ export default function RouteMapMonitor() {
     }
     return buildEventRoute(stations);
   }, [selectedCategory, checkpoints, stations]);
+  routeRef.current = route;
 
   const progress = useMemo(() => {
     const routeForRunner = selectedCategory
@@ -219,11 +227,16 @@ export default function RouteMapMonitor() {
   }, [progress]);
 
   const persistMap = useCallback(async (next, { quiet = false } = {}) => {
+    const gen = ++mapEditGenRef.current;
     routeMapRef.current = next;
     setRouteMap(next);
     const { map, persisted } = await saveRouteMap({ supabase, map: next });
-    routeMapRef.current = map;
-    setRouteMap(map);
+    if (gen === mapEditGenRef.current) {
+      routeMapRef.current = map;
+      setRouteMap(map);
+    } else if (map?.id && routeMapRef.current && !routeMapRef.current.id) {
+      routeMapRef.current = { ...routeMapRef.current, id: map.id };
+    }
     if (!quiet && persisted === 'cache') {
       addToastRef.current?.('บันทึกแผนที่ไว้ในเครื่องแล้ว (ยังซิงก์เซิร์ฟเวอร์ไม่ได้)', false);
     }
@@ -233,22 +246,28 @@ export default function RouteMapMonitor() {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file || !selectedEventId) return;
+    const eventId = selectedEventId;
+    const filter = categoryFilter;
     try {
       const xml = await file.text();
+      if (selectedEventIdRef.current !== eventId || categoryFilterRef.current !== filter) {
+        addToastRef.current?.('ยกเลิกการนำเข้า GPX เพราะงานวิ่งหรือระยะถูกเปลี่ยนระหว่างอ่านไฟล์', true);
+        return;
+      }
       const parsed = parseGpx(xml);
       if (parsed.points.length === 0 && parsed.waypoints.length === 0) {
         addToastRef.current?.('ไฟล์ GPX ไม่มีพิกัดเส้นทางหรือจุด waypoint', true);
         return;
       }
-      const categoryId = categoryFilter === 'ALL' ? null : categoryFilter;
+      const categoryId = filter === 'ALL' ? null : filter;
       const currentMap = routeMapRef.current || {};
-      const snapped = matchWaypointsToStations(parsed.waypoints, route);
+      const snapped = matchWaypointsToStations(parsed.waypoints, routeRef.current);
       const nextPoints = parsed.points.length > 0
         ? simplifyRoutePoints(parsed.points)
         : (currentMap.route_points || []);
       const next = {
         ...currentMap,
-        event_id: selectedEventId,
+        event_id: eventId,
         category_id: categoryId,
         route_points: nextPoints,
         route_meta: {

@@ -65,6 +65,13 @@ export async function loadRouteMap({ supabase, eventId, categoryId }) {
       return { map, source: 'remote' };
     }
     if (categoryId) {
+      const eventCached = await readCache(eventId, null);
+      if (eventCached?.dirty) {
+        return {
+          map: normalizeMap({ ...eventCached, category_id: categoryId }, eventId, categoryId),
+          source: 'cache-dirty',
+        };
+      }
       const eventRemote = await fetchRemote(supabase, eventId, null);
       if (eventRemote) {
         const map = normalizeMap({ ...eventRemote, category_id: categoryId, dirty: false }, eventId, categoryId);
