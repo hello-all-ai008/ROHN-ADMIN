@@ -51,9 +51,19 @@ export function distanceAlongRouteKm(point, routePoints, minAlongKm = 0, preferL
   pool.forEach((candidate) => {
     if (candidate.offset < minOffset) minOffset = candidate.offset;
   });
-  const visits = pool.filter((candidate) => candidate.offset <= minOffset + 0.015);
-  visits.sort((a, b) => (preferLater ? b.along - a.along : a.along - b.along));
-  return visits[0].along;
+  const near = pool
+    .filter((candidate) => candidate.offset <= minOffset + 0.005)
+    .sort((a, b) => a.along - b.along);
+  const visits = [];
+  near.forEach((candidate) => {
+    const current = visits[visits.length - 1];
+    if (!current || candidate.along - current.along > 0.03) {
+      visits.push(candidate);
+      return;
+    }
+    if (candidate.offset < current.offset) visits[visits.length - 1] = candidate;
+  });
+  return (preferLater ? visits[visits.length - 1] : visits[0]).along;
 }
 
 function pinnedStations(stations, pins) {

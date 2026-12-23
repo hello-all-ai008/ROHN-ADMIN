@@ -94,9 +94,9 @@ describe('computePinDistances', () => {
     }, dense);
     const midKm = haversineKm(START, MID);
     const endKm = haversineKm(START, END);
-    expect(result.rows[1].cumulativeKm).toBeCloseTo(midKm, 1);
+    expect(result.rows[1].cumulativeKm).toBeCloseTo(midKm, 2);
     expect(result.rows[1].cumulativeKm).toBeLessThan(endKm - 0.5);
-    expect(result.rows[2].cumulativeKm).toBeCloseTo(endKm, 1);
+    expect(result.rows[2].cumulativeKm).toBeCloseTo(endKm, 2);
   });
 
   test('uses GPX along-track distance from the route start', () => {
