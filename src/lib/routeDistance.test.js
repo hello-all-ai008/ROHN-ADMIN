@@ -82,6 +82,34 @@ describe('computePinDistances', () => {
     expect(result.rows[2].segmentKm).toBeGreaterThan(1);
   });
 
+  test('keeps a loop finish when the pin is slightly closer to the start pass', () => {
+    const openEnd = { lat: START.lat + 0.00008, lng: START.lng };
+    const loop = [START, MID, END, MID, openEnd];
+    const finishPin = { lat: START.lat - 0.00002, lng: START.lng };
+    const result = computePinDistances(
+      stations.filter((station) => station.id !== 'cp1'),
+      { start: START, fin: finishPin },
+      loop
+    );
+    const loopKm = haversineKm(START, MID) + haversineKm(MID, END) + haversineKm(END, MID) + haversineKm(MID, openEnd);
+    expect(haversineKm(finishPin, openEnd) - haversineKm(finishPin, START)).toBeGreaterThan(0.005);
+    expect(result.rows[1].cumulativeKm).toBeCloseTo(loopKm, 1);
+  });
+
+  test('keeps an offset pin on the nearest point of one dense-track visit', () => {
+    const dense = [];
+    for (let i = 0; i <= 400; i += 1) {
+      dense.push({
+        lat: START.lat + (END.lat - START.lat) * (i / 400),
+        lng: START.lng + (END.lng - START.lng) * (i / 400),
+      });
+    }
+    const offsetPin = { lat: MID.lat + 0.0009, lng: MID.lng };
+    const nearest = distanceAlongRouteKm(offsetPin, dense);
+    const later = distanceAlongRouteKm(offsetPin, dense, nearest - 0.2, true);
+    expect(Math.abs(later - nearest)).toBeLessThan(0.005);
+  });
+
   test('does not walk a later pin forward along short GPX steps', () => {
     const dense = [];
     for (let i = 0; i <= 20; i += 1) {

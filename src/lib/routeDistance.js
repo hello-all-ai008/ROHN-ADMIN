@@ -45,25 +45,28 @@ export function distanceAlongRouteKm(point, routePoints, minAlongKm = 0, preferL
     walked += segmentKm;
   }
 
-  const eligible = candidates.filter((candidate) => candidate.along + 0.005 >= minAlong);
-  const pool = eligible.length > 0 ? eligible : candidates;
-  let minOffset = Infinity;
-  pool.forEach((candidate) => {
-    if (candidate.offset < minOffset) minOffset = candidate.offset;
-  });
-  const near = pool
-    .filter((candidate) => candidate.offset <= minOffset + 0.005)
-    .sort((a, b) => a.along - b.along);
   const visits = [];
-  near.forEach((candidate) => {
-    const current = visits[visits.length - 1];
-    if (!current || candidate.along - current.along > 0.03) {
-      visits.push(candidate);
+  candidates.forEach((candidate, index) => {
+    const prev = candidates[index - 1];
+    const next = candidates[index + 1];
+    if (prev && candidate.offset > prev.offset) return;
+    if (next && candidate.offset > next.offset) return;
+    const last = visits[visits.length - 1];
+    if (last && candidate.along - last.along <= 0.03) {
+      if (candidate.offset < last.offset) visits[visits.length - 1] = candidate;
       return;
     }
-    if (candidate.offset < current.offset) visits[visits.length - 1] = candidate;
+    visits.push(candidate);
   });
-  return (preferLater ? visits[visits.length - 1] : visits[0]).along;
+
+  const eligible = visits.filter((visit) => visit.along + 0.005 >= minAlong);
+  const pool = eligible.length > 0 ? eligible : visits;
+  let minOffset = Infinity;
+  pool.forEach((visit) => {
+    if (visit.offset < minOffset) minOffset = visit.offset;
+  });
+  const samePlace = pool.filter((visit) => visit.offset <= minOffset + 0.03);
+  return (preferLater ? samePlace[samePlace.length - 1] : samePlace[0]).along;
 }
 
 function pinnedStations(stations, pins) {
