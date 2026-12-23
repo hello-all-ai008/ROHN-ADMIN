@@ -6,6 +6,9 @@ import { isAuthError, writeFailureReason, writeErrorMessage } from '../lib/supab
 import { pushScanViaRpc } from '../lib/scanSync';
 import { fetchAllRows } from '../lib/supabaseFetch';
 import { normalizeScannedBib, smartFindRunner } from '../lib/bibUtils';
+import { CACHE_KEYS, idbGet, idbSet, migrateLocalStorageToIndexedDb } from '../lib/offlineStore';
+import { restoreDeadLetters } from '../lib/queueRecovery';
+import SyncQueuePanel from '../components/SyncQueuePanel';
 
 const RaceContext = createContext();
 
@@ -288,41 +291,89 @@ export function RaceProvider({ children }) {
   const [isPreloading, setIsPreloading] = useState(false);
   const [preloadProgress, setPreloadProgress] = useState(0);
   const [preloadStatusText, setPreloadStatusText] = useState('');
-  const [lastSyncedTime, setLastSyncedTime] = useState(() => {
-    const saved = localStorage.getItem('trail_last_synced_time');
-    return saved ? parseInt(saved, 10) : null;
-  });
-
-  const [pendingSyncQueue, setPendingSyncQueue] = useState(() => {
-    try {
-      const saved = localStorage.getItem('trail_pending_sync_queue');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [lastSyncedTime, setLastSyncedTime] = useState(null);
+  const [pendingSyncQueue, setPendingSyncQueue] = useState([]);
+  const [deadLetterQueue, setDeadLetterQueue] = useState([]);
+  const [offlineStoreReady, setOfflineStoreReady] = useState(false);
+  const [syncQueueOpen, setSyncQueueOpen] = useState(false);
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
   const [currentlySyncingId, setCurrentlySyncingId] = useState(null);
   const isProcessingQueueRef = useRef(false);
+  const pendingQueueRef = useRef([]);
+  const deadLetterQueueRef = useRef([]);
+  pendingQueueRef.current = pendingSyncQueue;
+  deadLetterQueueRef.current = deadLetterQueue;
+
+  const persistChainRef = useRef(Promise.resolve());
+  const persistPendingQueue = useCallback((queue) => {
+    pendingQueueRef.current = queue;
+    persistChainRef.current = persistChainRef.current
+      .then(() => idbSet(CACHE_KEYS.pending, pendingQueueRef.current))
+      .catch((err) => {
+        console.warn('Failed to persist pending sync queue:', err);
+      });
+  }, []);
+
+  const persistDeadLetterQueue = useCallback(async (queue) => {
+    deadLetterQueueRef.current = queue;
+    await idbSet(CACHE_KEYS.dead, queue);
+  }, []);
 
   useEffect(() => {
-    localStorage.setItem('trail_pending_sync_queue', JSON.stringify(pendingSyncQueue));
-  }, [pendingSyncQueue]);
+    let cancelled = false;
+    (async () => {
+      try {
+        await migrateLocalStorageToIndexedDb();
+        const [pending, dead, events, lastSynced] = await Promise.all([
+          idbGet(CACHE_KEYS.pending),
+          idbGet(CACHE_KEYS.dead),
+          idbGet(CACHE_KEYS.events),
+          idbGet(CACHE_KEYS.lastSynced),
+        ]);
+        if (cancelled) return;
+        const pendingItems = Array.isArray(pending) ? pending : [];
+        const deadItems = Array.isArray(dead) ? dead : [];
+        setPendingSyncQueue((prev) => {
+          const seen = new Set(pendingItems.map((item) => item.id));
+          const extras = prev.filter((item) => item?.id && !seen.has(item.id));
+          const merged = [...pendingItems, ...extras];
+          persistPendingQueue(merged);
+          return merged;
+        });
+        setDeadLetterQueue(deadItems);
+        deadLetterQueueRef.current = deadItems;
+        if (Array.isArray(events) && events.length > 0) {
+          setEvents(events);
+          setSelectedEventId((prev) => prev || events[0].id);
+        }
+        if (typeof lastSynced === 'number') setLastSyncedTime(lastSynced);
+      } catch (err) {
+        console.error('Offline store hydrate failed:', err);
+      } finally {
+        if (!cancelled) setOfflineStoreReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [persistPendingQueue]);
 
   useEffect(() => {
-    if (lastSyncedTime) {
-      localStorage.setItem('trail_last_synced_time', String(lastSyncedTime));
-    }
-  }, [lastSyncedTime]);
+    if (!offlineStoreReady || !lastSyncedTime) return;
+    idbSet(CACHE_KEYS.lastSynced, lastSyncedTime).catch(() => {});
+  }, [lastSyncedTime, offlineStoreReady]);
 
   const enqueueSyncItem = useCallback((item) => {
     setPendingSyncQueue(prev => {
       if (prev.some(p => p.id === item.id)) return prev;
       const updated = [...prev, item];
-      localStorage.setItem('trail_pending_sync_queue', JSON.stringify(updated));
+      persistPendingQueue(updated);
       return updated;
     });
-  }, []);
+  }, [persistPendingQueue]);
+
+  const openSyncQueuePanel = useCallback(() => setSyncQueueOpen(true), []);
+  const closeSyncQueuePanel = useCallback(() => setSyncQueueOpen(false), []);
 
   // Online / Offline Network Listeners
   useEffect(() => {
@@ -398,11 +449,9 @@ export function RaceProvider({ children }) {
     return true;
   };
 
-  const applyCachedEvents = () => {
-    const cached = localStorage.getItem('trail_cached_events');
-    if (!cached) return false;
+  const applyCachedEvents = async () => {
     try {
-      const evs = JSON.parse(cached);
+      const evs = await idbGet(CACHE_KEYS.events);
       if (!Array.isArray(evs) || evs.length === 0) return false;
       setEvents(evs);
       setSelectedEventId(prev => prev || evs[0].id);
@@ -418,7 +467,7 @@ export function RaceProvider({ children }) {
   // data — then never refetched, because the effect had an empty dependency array.
   // Keying on the session id makes the fetch run again the moment login succeeds.
   useEffect(() => {
-    if (!sessionUserId) return undefined;
+    if (!sessionUserId || !offlineStoreReady) return undefined;
     let isActive = true;
 
     async function fetchEvents() {
@@ -432,12 +481,12 @@ export function RaceProvider({ children }) {
         if (error) {
           console.error('Fetch events failed:', error);
           if (isAuthError(error)) {
-            if (!applyCachedEvents()) {
+            if (!(await applyCachedEvents())) {
               addToast('ไม่มีสิทธิ์เข้าถึงข้อมูลงานวิ่ง กรุณาเข้าสู่ระบบใหม่อีกครั้ง', true);
             }
             return;
           }
-          if (!applyCachedEvents() && !loadSeedDataForDev()) {
+          if (!(await applyCachedEvents()) && !loadSeedDataForDev()) {
             addToast('โหลดรายการงานวิ่งไม่สำเร็จ และยังไม่มีข้อมูลในเครื่อง', true);
           }
           return;
@@ -445,21 +494,21 @@ export function RaceProvider({ children }) {
 
         if (data && data.length > 0) {
           setEvents(data);
-          localStorage.setItem('trail_cached_events', JSON.stringify(data));
+          idbSet(CACHE_KEYS.events, data).catch(() => {});
           setSelectedEventId(prev => prev || data[0].id);
           return;
         }
 
         // Authenticated but nothing visible: RLS answers a denied SELECT with an
         // empty list rather than an error, so this must not seed either.
-        if (!applyCachedEvents()) {
+        if (!(await applyCachedEvents())) {
           setEvents([]);
           addToast('ไม่พบงานวิ่งที่บัญชีนี้เข้าถึงได้ กรุณาติดต่อผู้ดูแลระบบ', true);
         }
       } catch (err) {
         console.error('Network error fetching events:', err);
         if (!isActive) return;
-        if (!applyCachedEvents() && !loadSeedDataForDev()) {
+        if (!(await applyCachedEvents()) && !loadSeedDataForDev()) {
           addToast('เชื่อมต่อฐานข้อมูลไม่ได้ และยังไม่มีข้อมูลงานวิ่งในเครื่อง', true);
         }
       }
@@ -469,7 +518,7 @@ export function RaceProvider({ children }) {
     return () => {
       isActive = false;
     };
-  }, [sessionUserId]);
+  }, [sessionUserId, offlineStoreReady]);
 
   // Staff list, same session gating: without a session this returns nothing useful.
   useEffect(() => {
@@ -517,7 +566,7 @@ export function RaceProvider({ children }) {
 
       const loadedCats = catData || [];
       setCategories(loadedCats);
-      localStorage.setItem(`trail_cached_categories_${targetEventId}`, JSON.stringify(loadedCats));
+      await idbSet(CACHE_KEYS.categories(targetEventId), loadedCats);
 
       let mappedCheckpoints = [];
       if (loadedCats.length > 0) {
@@ -531,6 +580,7 @@ export function RaceProvider({ children }) {
           .in('category_id', catIds);
         mappedCheckpoints = cpData || [];
         setCategoryCheckpoints(mappedCheckpoints);
+        await idbSet(CACHE_KEYS.categoryCheckpoints(targetEventId), mappedCheckpoints);
       }
 
       const catMap = {};
@@ -573,7 +623,7 @@ export function RaceProvider({ children }) {
       if (sData && sData.length > 0) {
         const mappedStations = sData.map(s => ({ id: s.id, name: s.name, type: s.type }));
         setCheckpoints(mappedStations);
-        localStorage.setItem(`trail_cached_stations_${targetEventId}`, JSON.stringify(mappedStations));
+        await idbSet(CACHE_KEYS.stations(targetEventId), mappedStations);
       }
 
       // Step 3: Runners
@@ -614,7 +664,7 @@ export function RaceProvider({ children }) {
         });
 
         setRunners(formatted);
-        localStorage.setItem(`trail_cached_runners_${targetEventId}`, JSON.stringify(formatted));
+        await idbSet(CACHE_KEYS.runners(targetEventId), formatted);
       }
 
       // Step 4: Finalize & Cache Staff
@@ -622,7 +672,7 @@ export function RaceProvider({ children }) {
       setPreloadStatusText('กำลังบันทึกลงหน่วยความจำแคช...');
       const now = Date.now();
       setLastSyncedTime(now);
-      localStorage.setItem(`trail_cached_synced_${targetEventId}`, String(now));
+      await idbSet(CACHE_KEYS.synced(targetEventId), now);
 
       setPreloadProgress(100);
       setPreloadStatusText(`✓ เตรียมข้อมูลนักวิ่ง ${rData?.length || 0} คน สำเร็จ! พร้อมสแกนออฟไลน์`);
@@ -634,13 +684,18 @@ export function RaceProvider({ children }) {
     } catch (err) {
       console.error('Preload error:', err);
       // Try loading from existing cache
-      const cachedRunners = localStorage.getItem(`trail_cached_runners_${targetEventId}`);
-      if (cachedRunners) {
-        const parsed = JSON.parse(cachedRunners);
-        setRunners(parsed);
+      const cachedRunners = await idbGet(CACHE_KEYS.runners(targetEventId));
+      if (Array.isArray(cachedRunners) && cachedRunners.length > 0) {
+        setRunners(cachedRunners);
+        const cachedCats = await idbGet(CACHE_KEYS.categories(targetEventId));
+        const cachedCatCps = await idbGet(CACHE_KEYS.categoryCheckpoints(targetEventId));
+        const cachedStations = await idbGet(CACHE_KEYS.stations(targetEventId));
+        if (Array.isArray(cachedCats)) setCategories(cachedCats);
+        if (Array.isArray(cachedCatCps)) setCategoryCheckpoints(cachedCatCps);
+        if (Array.isArray(cachedStations) && cachedStations.length > 0) setCheckpoints(cachedStations);
         setPreloadProgress(100);
-        setPreloadStatusText(`⚡ โหลดจากแคชเดิม ${parsed.length} คน (โหมดออฟไลน์)`);
-        addToast(`⚡ โหลดจากแคชเดิม ${parsed.length} คน (พร้อมใช้งานออฟไลน์)`, false);
+        setPreloadStatusText(`⚡ โหลดจากแคชเดิม ${cachedRunners.length} คน (โหมดออฟไลน์)`);
+        addToast(`⚡ โหลดจากแคชเดิม ${cachedRunners.length} คน (พร้อมใช้งานออฟไลน์)`, false);
       } else {
         setPreloadStatusText('⚠️ ไม่สามารถเชื่อมต่อได้ และยังไม่มีแคชในเครื่อง');
         addToast('ไม่สามารถดาวน์โหลดข้อมูลได้ โปรดตรวจสอบสัญญาณเน็ต', true);
@@ -653,13 +708,7 @@ export function RaceProvider({ children }) {
   const processNextInQueue = useCallback(async () => {
     if (isProcessingQueueRef.current || !navigator.onLine || networkModeRef.current === 'offline') return;
 
-    let currentQueue = [];
-    try {
-      const saved = localStorage.getItem('trail_pending_sync_queue');
-      currentQueue = saved ? JSON.parse(saved) : [];
-    } catch {
-      currentQueue = [];
-    }
+    const currentQueue = pendingQueueRef.current || [];
 
     if (currentQueue.length === 0) {
       setIsSyncingQueue(false);
@@ -700,7 +749,7 @@ export function RaceProvider({ children }) {
       if (uploadSuccess) {
         setPendingSyncQueue(prev => {
           const nextQ = prev.filter(q => q.id !== item.id);
-          localStorage.setItem('trail_pending_sync_queue', JSON.stringify(nextQ));
+          persistPendingQueue(nextQ);
           return nextQ;
         });
       } else {
@@ -709,17 +758,14 @@ export function RaceProvider({ children }) {
         const MAX_ATTEMPTS_BEFORE_DEAD_LETTER = 20;
 
         if (attempts >= MAX_ATTEMPTS_BEFORE_DEAD_LETTER) {
-          // Give up retrying this item forever — park it somewhere visible
-          // instead of blocking the queue indefinitely. Write the dead-letter
-          // record FIRST, and only remove the item from the pending queue if
-          // that write actually succeeded: a localStorage failure here
-          // (corrupted JSON, quota exceeded after days of racing) must not
-          // make the item vanish from both places at once — that would be
-          // exactly the silent data loss this whole fix exists to close.
+          // Write the dead-letter record FIRST, and only remove the item from
+          // the pending queue if that write succeeded.
           let deadLetterWriteOk = true;
           try {
-            const dead = JSON.parse(localStorage.getItem('trail_dead_letter_queue') || '[]');
-            localStorage.setItem('trail_dead_letter_queue', JSON.stringify([...dead, { ...item, attempts }]));
+            const dead = deadLetterQueueRef.current || [];
+            const nextDead = [...dead, { ...item, attempts }];
+            await persistDeadLetterQueue(nextDead);
+            setDeadLetterQueue(nextDead);
           } catch (err) {
             deadLetterWriteOk = false;
             console.warn('Dead-letter write failed, keeping item in pending queue:', err);
@@ -728,20 +774,16 @@ export function RaceProvider({ children }) {
           if (deadLetterWriteOk) {
             setPendingSyncQueue(prev => {
               const nextQ = prev.filter(q => q.id !== item.id);
-              localStorage.setItem('trail_pending_sync_queue', JSON.stringify(nextQ));
+              persistPendingQueue(nextQ);
               return nextQ;
             });
-            addToast(`⚠️ ส่งข้อมูล BIB ${item.bib} ไม่สำเร็จหลังลองซ้ำหลายครั้ง — ต้องแก้ไขด้วยตนเอง`, true);
+            addToast(`⚠️ ส่งข้อมูล BIB ${item.bib} ไม่สำเร็จหลังลองซ้ำหลายครั้ง — เปิดคิวซิงค์เพื่อลองใหม่`, true);
           } else {
-            // Dead-letter storage itself is broken — do not drop the item.
-            // Requeue it at the back with its attempt count intact so it
-            // keeps retrying (and keeps trying to dead-letter) instead of
-            // disappearing.
             const updatedItem = { ...item, attempts };
             setPendingSyncQueue(prev => {
               const rest = prev.filter(q => q.id !== item.id);
               const nextQ = [...rest, updatedItem];
-              localStorage.setItem('trail_pending_sync_queue', JSON.stringify(nextQ));
+              persistPendingQueue(nextQ);
               return nextQ;
             });
             addToast(`⚠️ บันทึกรายการที่ส่งไม่สำเร็จไม่ได้ (พื้นที่จัดเก็บเต็ม?) — ยังคงพยายามส่งต่อ`, true);
@@ -750,16 +792,12 @@ export function RaceProvider({ children }) {
           const updatedItem = { ...item, attempts };
           setPendingSyncQueue(prev => {
             const rest = prev.filter(q => q.id !== item.id);
-            // After enough failed attempts, stop blocking the head of the
-            // queue — move this item to the back so scans behind it keep
-            // syncing instead of waiting on a poison item forever.
             const nextQ = attempts >= MAX_ATTEMPTS_BEFORE_REQUEUE
               ? [...rest, updatedItem]
               : [updatedItem, ...rest];
-            localStorage.setItem('trail_pending_sync_queue', JSON.stringify(nextQ));
+            persistPendingQueue(nextQ);
             return nextQ;
           });
-          // Exponential backoff, capped at 30s, instead of a flat 2.5s hammer.
           const backoffMs = Math.min(2500 * 2 ** (attempts - 1), 30000);
           await new Promise(r => setTimeout(r, backoffMs));
         }
@@ -769,13 +807,7 @@ export function RaceProvider({ children }) {
       isProcessingQueueRef.current = false;
       // Trigger next item with slight delay (40ms) to ensure UI thread remains buttery smooth
       setTimeout(() => {
-        let remaining = [];
-        try {
-          const s = localStorage.getItem('trail_pending_sync_queue');
-          remaining = s ? JSON.parse(s) : [];
-        } catch {
-          remaining = [];
-        }
+        const remaining = pendingQueueRef.current || [];
         if (remaining.length > 0 && navigator.onLine && networkModeRef.current !== 'offline') {
           processNextInQueue();
         } else {
@@ -783,7 +815,7 @@ export function RaceProvider({ children }) {
         }
       }, 40);
     }
-  }, []);
+  }, [addToast, persistDeadLetterQueue, persistPendingQueue]);
 
   const syncPendingQueue = async () => {
     if (pendingSyncQueue.length === 0) {
@@ -802,23 +834,16 @@ export function RaceProvider({ children }) {
     processNextInQueue();
   };
 
-  // Auto trigger background sync when items are queued or online status becomes available
   useEffect(() => {
-    if (pendingSyncQueue.length > 0 && isOnline) {
+    if (offlineStoreReady && pendingSyncQueue.length > 0 && isOnline) {
       processNextInQueue();
     }
-  }, [pendingSyncQueue.length, isOnline, processNextInQueue]);
+  }, [offlineStoreReady, pendingSyncQueue.length, isOnline, processNextInQueue]);
 
-  // Periodic heartbeat watchdog (every 4 seconds) to ensure all pending items are sent
   useEffect(() => {
     const timer = setInterval(() => {
       if (navigator.onLine && networkModeRef.current !== 'offline' && !isProcessingQueueRef.current) {
-        let q = [];
-        try {
-          const s = localStorage.getItem('trail_pending_sync_queue');
-          q = s ? JSON.parse(s) : [];
-        } catch {}
-        if (q.length > 0) {
+        if ((pendingQueueRef.current || []).length > 0) {
           processNextInQueue();
         }
       }
@@ -826,72 +851,92 @@ export function RaceProvider({ children }) {
     return () => clearInterval(timer);
   }, [processNextInQueue]);
 
-  // Deliberate, irreversible data loss — the escape hatch for a queue that can
-  // never sync (deleted runner row, an operator RLS permanently refuses, a stale
-  // id), which would otherwise pin the device to one signed-in operator forever.
-  // Callers MUST have an explicit operator confirmation and MUST log what they
-  // are dropping first; see SignOutButton.
   const clearPendingSyncQueue = useCallback(() => {
+    persistPendingQueue([]);
     setPendingSyncQueue([]);
-  }, []);
+  }, [persistPendingQueue]);
 
-  // Auto load cached data on selectedEventId change if available
+  const retryDeadLetterItem = useCallback(async (id) => {
+    const next = restoreDeadLetters(deadLetterQueueRef.current, pendingQueueRef.current, [id]);
+    persistPendingQueue(next.pending);
+    await persistDeadLetterQueue(next.deadLetters);
+    setPendingSyncQueue(next.pending);
+    setDeadLetterQueue(next.deadLetters);
+    addToast('ย้ายรายการกลับเข้าคิวส่งแล้ว', false);
+  }, [addToast, persistDeadLetterQueue, persistPendingQueue]);
+
+  const retryAllDeadLetters = useCallback(async () => {
+    const next = restoreDeadLetters(deadLetterQueueRef.current, pendingQueueRef.current);
+    persistPendingQueue(next.pending);
+    await persistDeadLetterQueue(next.deadLetters);
+    setPendingSyncQueue(next.pending);
+    setDeadLetterQueue(next.deadLetters);
+    addToast('ย้ายรายการที่ส่งไม่สำเร็จกลับเข้าคิวแล้ว', false);
+  }, [addToast, persistDeadLetterQueue, persistPendingQueue]);
+
   useEffect(() => {
-    if (!selectedEventId) return;
+    if (!selectedEventId || !offlineStoreReady) return;
+    let cancelled = false;
 
-    // Load from cache first for instant 0ms UI rendering
-    const cachedRunners = localStorage.getItem(`trail_cached_runners_${selectedEventId}`);
-    if (cachedRunners) {
+    async function hydrateCachedEventData() {
       try {
-        const parsed = JSON.parse(cachedRunners);
-        setRunners(parsed);
-        syncRunnerScansToLog(parsed, checkpoints);
-      } catch (e) {
-        console.warn('Cache parse error:', e);
-      }
-    }
-
-    const cachedStations = localStorage.getItem(`trail_cached_stations_${selectedEventId}`);
-    if (cachedStations) {
-      try {
-        const parsedSt = JSON.parse(cachedStations);
-        setCheckpoints(parsedSt);
-        if (cachedRunners) {
-          try {
-            syncRunnerScansToLog(JSON.parse(cachedRunners), parsedSt);
-          } catch {}
+        const [cachedRunners, cachedStations, cachedCats, cachedCatCps] = await Promise.all([
+          idbGet(CACHE_KEYS.runners(selectedEventId)),
+          idbGet(CACHE_KEYS.stations(selectedEventId)),
+          idbGet(CACHE_KEYS.categories(selectedEventId)),
+          idbGet(CACHE_KEYS.categoryCheckpoints(selectedEventId)),
+        ]);
+        if (cancelled) return;
+        if (Array.isArray(cachedCats)) setCategories(cachedCats);
+        if (Array.isArray(cachedCatCps)) setCategoryCheckpoints(cachedCatCps);
+        if (Array.isArray(cachedStations) && cachedStations.length > 0) setCheckpoints(cachedStations);
+        if (Array.isArray(cachedRunners)) {
+          setRunners(cachedRunners);
+          syncRunnerScansToLog(cachedRunners, Array.isArray(cachedStations) ? cachedStations : checkpoints);
         }
       } catch (err) {
-        console.error('Cached stations parse error:', err);
+        console.warn('Cache hydrate error:', err);
       }
     }
 
-    // Then perform normal background fetch
     async function fetchEventData() {
       setLoadingRunners(true);
       try {
-        // 1. Fetch Categories
         const { data: catData, error: catError } = await supabase
           .from('categories')
           .select('*')
           .eq('event_id', selectedEventId);
 
-        const loadedCats = (!catError && catData) ? catData : [];
-        setCategories(loadedCats);
-
-        // 1.1 Fetch Checkpoints mapped to categories for Start Gun Time
+        let loadedCats = [];
         let mappedCheckpoints = [];
-        if (loadedCats.length > 0) {
-          const catIds = loadedCats.map(c => c.id).filter(Boolean);
-          const { data: cpData } = await supabase
-            .from('checkpoint')
-            .select(`
-              id, category_id, station_id, sequence_order, cutoff_time,
-              stations ( name, type )
-            `)
-            .in('category_id', catIds);
-          mappedCheckpoints = cpData || [];
-          setCategoryCheckpoints(mappedCheckpoints);
+        if (!catError && catData) {
+          loadedCats = catData;
+          setCategories(loadedCats);
+          idbSet(CACHE_KEYS.categories(selectedEventId), loadedCats).catch(() => {});
+
+          if (loadedCats.length > 0) {
+            const catIds = loadedCats.map(c => c.id).filter(Boolean);
+            const { data: cpData, error: cpError } = await supabase
+              .from('checkpoint')
+              .select(`
+                id, category_id, station_id, sequence_order, cutoff_time,
+                stations ( name, type )
+              `)
+              .in('category_id', catIds);
+            if (!cpError) {
+              mappedCheckpoints = cpData || [];
+              setCategoryCheckpoints(mappedCheckpoints);
+              idbSet(CACHE_KEYS.categoryCheckpoints(selectedEventId), mappedCheckpoints).catch(() => {});
+            }
+          } else {
+            setCategoryCheckpoints([]);
+            idbSet(CACHE_KEYS.categoryCheckpoints(selectedEventId), []).catch(() => {});
+          }
+        } else {
+          const cachedCats = await idbGet(CACHE_KEYS.categories(selectedEventId));
+          const cachedCatCps = await idbGet(CACHE_KEYS.categoryCheckpoints(selectedEventId));
+          loadedCats = Array.isArray(cachedCats) ? cachedCats : [];
+          mappedCheckpoints = Array.isArray(cachedCatCps) ? cachedCatCps : [];
         }
 
         const catMap = {};
@@ -941,7 +986,7 @@ export function RaceProvider({ children }) {
           });
           latestRunners = formatted;
           setRunners(formatted);
-          localStorage.setItem(`trail_cached_runners_${selectedEventId}`, JSON.stringify(formatted));
+          idbSet(CACHE_KEYS.runners(selectedEventId), formatted).catch(() => {});
           setLastSyncedTime(Date.now());
           syncRunnerScansToLog(formatted, checkpoints);
         }
@@ -956,7 +1001,7 @@ export function RaceProvider({ children }) {
         if (!sError && sData && sData.length > 0) {
           const mappedStations = sData.map(s => ({ id: s.id, name: s.name, type: s.type }));
           setCheckpoints(mappedStations);
-          localStorage.setItem(`trail_cached_stations_${selectedEventId}`, JSON.stringify(mappedStations));
+          idbSet(CACHE_KEYS.stations(selectedEventId), mappedStations).catch(() => {});
           if (latestRunners.length > 0) {
             syncRunnerScansToLog(latestRunners, mappedStations);
           }
@@ -967,8 +1012,13 @@ export function RaceProvider({ children }) {
         setLoadingRunners(false);
       }
     }
-    fetchEventData();
-  }, [selectedEventId, syncRunnerScansToLog]);
+    hydrateCachedEventData().then(() => {
+      if (!cancelled) fetchEventData();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedEventId, offlineStoreReady, syncRunnerScansToLog]);
 
   const showConfirm = useCallback((title, message) => {
     return new Promise((resolve) => {
@@ -1017,9 +1067,7 @@ export function RaceProvider({ children }) {
       const next = prev.map(r => (String(r.bib).trim() === String(updatedRunner.bib).trim() || (updatedRunner.id && r.id === updatedRunner.id)) ? { ...r, ...updatedRunner } : r);
       runnersRef.current = next;
       if (selectedEventId) {
-        try {
-          localStorage.setItem(`trail_cached_runners_${selectedEventId}`, JSON.stringify(next));
-        } catch {}
+        idbSet(CACHE_KEYS.runners(selectedEventId), next).catch(() => {});
       }
       return next;
     });
@@ -1432,11 +1480,17 @@ export function RaceProvider({ children }) {
       preloadStatusText,
       lastSyncedTime,
       pendingSyncQueue,
+      deadLetterQueue,
       isSyncingQueue,
       currentlySyncingId,
       preloadEventData,
       syncPendingQueue,
-      clearPendingSyncQueue
+      clearPendingSyncQueue,
+      syncQueueOpen,
+      openSyncQueuePanel,
+      closeSyncQueuePanel,
+      retryDeadLetterItem,
+      retryAllDeadLetters
     }}>
       {children}
       <ConfirmModal 
@@ -1446,6 +1500,7 @@ export function RaceProvider({ children }) {
         onConfirm={handleConfirm}
         onCancel={handleCancel}
       />
+      <SyncQueuePanel />
     </RaceContext.Provider>
   );
 }

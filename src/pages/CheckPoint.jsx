@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { RefreshCw, CheckCircle2, WifiOff, Trash2, Settings, ChevronDown, ChevronUp, MapPin, Flag, Layers, Lock } from 'lucide-react';
+import { Trash2, Settings, ChevronDown, ChevronUp, MapPin, Flag, Layers, Lock } from 'lucide-react';
 import { useRace, CHECKPOINTS } from '../context/RaceContext';
 import LedBoard from '../components/LedBoard';
 import ScannerInput from '../components/ScannerInput';
@@ -7,6 +7,7 @@ import ScanSyncBadge from '../components/ScanSyncBadge';
 import StationSetupModal from '../components/StationSetupModal';
 import MobileScanResultCard from '../components/MobileScanResultCard';
 import NetworkModeToggle from '../components/NetworkModeToggle';
+import QueueStatusBadge from '../components/QueueStatusBadge';
 
 const safeFormatTime = (ts) => {
   if (!ts) return '—';
@@ -36,9 +37,6 @@ export default function CheckPoint() {
     showConfirm,
     getCpName,
     currentStaff,
-    pendingSyncQueue,
-    isOnline,
-    networkMode
   } = useRace();
   const [ledState, setLedState] = useState({ runner: null, message: '', warn: false });
   const [selectedCp, setSelectedCp] = useState(() => {
@@ -493,27 +491,11 @@ export default function CheckPoint() {
                   )}
                 </div>
 
-                {/* Database Sync Status */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  {pendingSyncQueue.length > 0 ? (
-                    isOnline ? (
-                      <span className="db-sync-badge syncing" style={{ fontSize: '11px', padding: '3px 8px' }}>
-                        <RefreshCw size={11} className="spin" />
-                        ซิงค์ Database ({pendingSyncQueue.length})...
-                      </span>
-                    ) : (
-                      <span className="db-sync-badge offline" style={{ fontSize: '11px', padding: '3px 8px' }}>
-                        <WifiOff size={11} />
-                        {networkMode === 'offline' ? 'โหมดออฟไลน์' : 'ออฟไลน์'} ({pendingSyncQueue.length})
-                      </span>
-                    )
-                  ) : (
-                    <span className="db-sync-badge synced" style={{ fontSize: '11px', padding: '3px 8px' }}>
-                      <CheckCircle2 size={11} />
-                      {networkMode === 'offline' ? 'ออฟไลน์ (พร้อมสแกน)' : 'ซิงค์คลาวด์ 100%'}
-                    </span>
-                  )}
-                </div>
+                <QueueStatusBadge
+                  pendingOnlineText={(count) => `ซิงค์ Database (${count})...`}
+                  pendingOfflineText={(count, mode) => `${mode === 'offline' ? 'โหมดออฟไลน์' : 'ออฟไลน์'} (${count})`}
+                  idleText={(mode) => (mode === 'offline' ? 'ออฟไลน์ (พร้อมสแกน)' : 'ซิงค์คลาวด์ 100%')}
+                />
               </div>
 
               {/* Table */}
