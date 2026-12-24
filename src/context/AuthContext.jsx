@@ -74,9 +74,10 @@ export function AuthProvider({ children }) {
   // Blocks a late getSession()/TOKEN_REFRESHED from putting the previous
   // operator back after the checkpoint UI has already signed out.
   const signedOutRef = useRef(false);
-  // Overlapping boot/online/token-refresh loads must not let an older failure
-  // write a stale cached role back over a newer revoke or update.
-  const staffLoadGenRef = useRef(0);
+  // Boot, token refresh, and reconnect can all ask for the staff row at once.
+  // Run those loads one after another so a later failure cannot hide an earlier
+  // successful refresh, and an earlier failure cannot undo a later revoke.
+  const staffLoadChainRef = useRef(Promise.resolve());
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -92,13 +93,12 @@ export function AuthProvider({ children }) {
   // The status filter is not optional: private.current_staff_role() ignores any
   // row that is not ACTIVE, so without it a deactivated ADMIN row would still
   // render an admin UI while every admin action was refused by RLS.
-  const loadStaff = useCallback(async (userId) => {
+  const loadStaffNow = useCallback(async (userId) => {
     if (!userId || signedOutRef.current) {
       setStaff(null);
       return;
     }
 
-    const gen = ++staffLoadGenRef.current;
     const cached = readCachedStaffProfile(userId, browserStorage());
     if (cached && isMountedRef.current && !signedOutRef.current) {
       setStaff(cached);
@@ -111,7 +111,6 @@ export function AuthProvider({ children }) {
 
     const applyResult = (result) => {
       if (!isMountedRef.current || signedOutRef.current) return;
-      if (gen !== staffLoadGenRef.current) return;
       setStaff(result.staff);
       if (result.persist === 'write') writeCachedStaffProfile(result.staff, browserStorage());
       if (result.persist === 'clear') clearCachedStaffProfile(browserStorage());
@@ -140,9 +139,17 @@ export function AuthProvider({ children }) {
         error: err,
       }));
     } finally {
-      if (isMountedRef.current && gen === staffLoadGenRef.current) setStaffLoadedFor(userId);
+      if (isMountedRef.current) setStaffLoadedFor(userId);
     }
   }, []);
+
+  const loadStaff = useCallback((userId) => {
+    const run = staffLoadChainRef.current
+      .catch(() => {})
+      .then(() => loadStaffNow(userId));
+    staffLoadChainRef.current = run;
+    return run;
+  }, [loadStaffNow]);
 
   // Restore an existing session, then follow auth state for the rest of the run.
   useEffect(() => {
