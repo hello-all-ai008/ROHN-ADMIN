@@ -78,6 +78,9 @@ export function AuthProvider({ children }) {
   // Run those loads one after another so a later failure cannot hide an earlier
   // successful refresh, and an earlier failure cannot undo a later revoke.
   const staffLoadChainRef = useRef(Promise.resolve());
+  // Sign-out bumps this so a previous operator's in-flight staff query cannot
+  // mark the next login loaded or write that old profile back.
+  const authEpochRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -93,7 +96,8 @@ export function AuthProvider({ children }) {
   // The status filter is not optional: private.current_staff_role() ignores any
   // row that is not ACTIVE, so without it a deactivated ADMIN row would still
   // render an admin UI while every admin action was refused by RLS.
-  const loadStaffNow = useCallback(async (userId) => {
+  const loadStaffNow = useCallback(async (userId, epoch) => {
+    if (epoch !== authEpochRef.current) return;
     if (!userId || signedOutRef.current) {
       setStaff(null);
       return;
@@ -111,6 +115,7 @@ export function AuthProvider({ children }) {
 
     const applyResult = (result) => {
       if (!isMountedRef.current || signedOutRef.current) return;
+      if (epoch !== authEpochRef.current) return;
       setStaff(result.staff);
       if (result.persist === 'write') writeCachedStaffProfile(result.staff, browserStorage());
       if (result.persist === 'clear') clearCachedStaffProfile(browserStorage());
@@ -139,14 +144,17 @@ export function AuthProvider({ children }) {
         error: err,
       }));
     } finally {
-      if (isMountedRef.current) setStaffLoadedFor(userId);
+      if (isMountedRef.current && epoch === authEpochRef.current && !signedOutRef.current) {
+        setStaffLoadedFor(userId);
+      }
     }
   }, []);
 
   const loadStaff = useCallback((userId) => {
+    const epoch = authEpochRef.current;
     const run = staffLoadChainRef.current
       .catch(() => {})
-      .then(() => loadStaffNow(userId));
+      .then(() => loadStaffNow(userId, epoch));
     staffLoadChainRef.current = run;
     return run;
   }, [loadStaffNow]);
@@ -300,6 +308,8 @@ export function AuthProvider({ children }) {
 
   const signOut = useCallback(async () => {
     signedOutRef.current = true;
+    authEpochRef.current += 1;
+    staffLoadChainRef.current = Promise.resolve();
     try {
       const { error } = await supabase.auth.signOut();
       if (error) throw error;
