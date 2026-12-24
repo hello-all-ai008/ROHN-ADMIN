@@ -1,5 +1,4 @@
 import { pickPrimaryStaffRow } from './roles';
-import { isAuthError } from './supabaseResult';
 
 export const STAFF_PROFILE_CACHE_KEY = 'trail_cached_staff_profile';
 
@@ -65,15 +64,13 @@ export function resolveRestoredSession({ restoredSession, persistedSession }) {
   return null;
 }
 
-export function applyStaffRefreshResult({ userId, cached, data, error, online }) {
+export function applyStaffRefreshResult({ userId, cached, data, error }) {
   const cachedForUser = cached?.user_id === userId ? cached : null;
 
-  if (error) {
-    if (online && isAuthError(error)) {
-      return { staff: null, persist: 'clear' };
-    }
-    return { staff: cachedForUser, persist: 'keep' };
-  }
+  // Query errors are not a staff revoke. A failed token refresh can send the
+  // request as anon, and `staff` denies anon with a permission error even
+  // though the local session is still the one we hydrated from.
+  if (error) return { staff: cachedForUser, persist: 'keep' };
 
   const primary = pickPrimaryStaffRow(data);
   if (primary) return { staff: primary, persist: 'write' };

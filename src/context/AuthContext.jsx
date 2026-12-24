@@ -71,6 +71,9 @@ export function AuthProvider({ children }) {
   // user looks like they have no staff record at all.
   const [staffLoadedFor, setStaffLoadedFor] = useState(boot.session && boot.staff ? boot.userId : null);
   const isMountedRef = useRef(true);
+  // Blocks a late getSession()/TOKEN_REFRESHED from putting the previous
+  // operator back after the checkpoint UI has already signed out.
+  const signedOutRef = useRef(false);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -87,13 +90,13 @@ export function AuthProvider({ children }) {
   // row that is not ACTIVE, so without it a deactivated ADMIN row would still
   // render an admin UI while every admin action was refused by RLS.
   const loadStaff = useCallback(async (userId) => {
-    if (!userId) {
+    if (!userId || signedOutRef.current) {
       setStaff(null);
       return;
     }
 
     const cached = readCachedStaffProfile(userId, browserStorage());
-    if (cached && isMountedRef.current) {
+    if (cached && isMountedRef.current && !signedOutRef.current) {
       setStaff(cached);
       setStaffLoadedFor(userId);
     }
@@ -103,7 +106,7 @@ export function AuthProvider({ children }) {
     if (cached && isBrowserOffline()) return;
 
     const applyResult = (result) => {
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || signedOutRef.current) return;
       setStaff(result.staff);
       if (result.persist === 'write') writeCachedStaffProfile(result.staff, browserStorage());
       if (result.persist === 'clear') clearCachedStaffProfile(browserStorage());
@@ -123,7 +126,6 @@ export function AuthProvider({ children }) {
         cached,
         data,
         error,
-        online: !isBrowserOffline(),
       }));
     } catch (err) {
       console.error('Load staff profile failed:', err);
@@ -131,7 +133,6 @@ export function AuthProvider({ children }) {
         userId,
         cached,
         error: err,
-        online: !isBrowserOffline(),
       }));
     } finally {
       if (isMountedRef.current) setStaffLoadedFor(userId);
@@ -143,6 +144,11 @@ export function AuthProvider({ children }) {
     let isActive = true;
 
     const applyRestoredSession = (restoredSession) => {
+      if (signedOutRef.current) {
+        setSession(null);
+        setLoading(false);
+        return;
+      }
       setSession(resolveRestoredSession({
         restoredSession,
         persistedSession: readLocalSession(),
@@ -183,6 +189,17 @@ export function AuthProvider({ children }) {
       return;
     }
     loadStaff(sessionUserId);
+  }, [sessionUserId, loadStaff]);
+
+  // Offline hydrate skips the staff query. Re-check the row when the radio
+  // comes back so a deactivation or role change is not stuck until reload.
+  useEffect(() => {
+    if (!sessionUserId) return undefined;
+    const revalidate = () => {
+      loadStaff(sessionUserId);
+    };
+    window.addEventListener('online', revalidate);
+    return () => window.removeEventListener('online', revalidate);
   }, [sessionUserId, loadStaff]);
 
   // eventId is mandatory — it is what lets the server narrow a PIN check to
@@ -240,6 +257,7 @@ export function AuthProvider({ children }) {
       }
 
       const nextSession = verified?.session || null;
+      signedOutRef.current = false;
       setSession(nextSession);
 
       return {
@@ -258,6 +276,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    signedOutRef.current = true;
     try {
       const { error } = await supabase.auth.signOut();
       if (error) throw error;

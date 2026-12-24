@@ -82,7 +82,6 @@ describe('offline reload hydration', () => {
       userId: USER_ID,
       cached: marshalProfile,
       error: { message: 'Failed to fetch' },
-      online: false,
     })).toEqual({ staff: marshalProfile, persist: 'keep' });
   });
 
@@ -93,7 +92,6 @@ describe('offline reload hydration', () => {
       userId: USER_ID,
       cached: marshalProfile,
       data: [refreshed],
-      online: true,
     })).toEqual({ staff: refreshed, persist: 'write' });
   });
 
@@ -102,17 +100,17 @@ describe('offline reload hydration', () => {
       userId: USER_ID,
       cached: marshalProfile,
       data: [],
-      online: true,
     })).toEqual({ staff: null, persist: 'clear' });
   });
 
-  test('revokes access when the server explicitly reports unauthorized', () => {
+  test('keeps the cached profile when an online refresh gets an auth-looking error', () => {
+    // A failed token refresh can send the staff query as anon; staff denies
+    // anon, which looks like unauthorized even though the local session remains.
     expect(applyStaffRefreshResult({
       userId: USER_ID,
       cached: marshalProfile,
-      error: { status: 401, message: 'JWT expired' },
-      online: true,
-    })).toEqual({ staff: null, persist: 'clear' });
+      error: { status: 401, code: '42501', message: 'permission denied for table staff' },
+    })).toEqual({ staff: marshalProfile, persist: 'keep' });
   });
 
   test('does not revoke a cached profile on an auth error while offline', () => {
@@ -120,7 +118,6 @@ describe('offline reload hydration', () => {
       userId: USER_ID,
       cached: marshalProfile,
       error: { status: 401, code: 'PGRST301', message: 'JWT expired' },
-      online: false,
     })).toEqual({ staff: marshalProfile, persist: 'keep' });
   });
 });
