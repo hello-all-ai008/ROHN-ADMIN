@@ -74,6 +74,9 @@ export function AuthProvider({ children }) {
   // Blocks a late getSession()/TOKEN_REFRESHED from putting the previous
   // operator back after the checkpoint UI has already signed out.
   const signedOutRef = useRef(false);
+  // Overlapping boot/online/token-refresh loads must not let an older failure
+  // write a stale cached role back over a newer revoke or update.
+  const staffLoadGenRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -95,6 +98,7 @@ export function AuthProvider({ children }) {
       return;
     }
 
+    const gen = ++staffLoadGenRef.current;
     const cached = readCachedStaffProfile(userId, browserStorage());
     if (cached && isMountedRef.current && !signedOutRef.current) {
       setStaff(cached);
@@ -107,6 +111,7 @@ export function AuthProvider({ children }) {
 
     const applyResult = (result) => {
       if (!isMountedRef.current || signedOutRef.current) return;
+      if (gen !== staffLoadGenRef.current) return;
       setStaff(result.staff);
       if (result.persist === 'write') writeCachedStaffProfile(result.staff, browserStorage());
       if (result.persist === 'clear') clearCachedStaffProfile(browserStorage());
@@ -135,7 +140,7 @@ export function AuthProvider({ children }) {
         error: err,
       }));
     } finally {
-      if (isMountedRef.current) setStaffLoadedFor(userId);
+      if (isMountedRef.current && gen === staffLoadGenRef.current) setStaffLoadedFor(userId);
     }
   }, []);
 
@@ -161,6 +166,8 @@ export function AuthProvider({ children }) {
       .then(({ data }) => {
         if (!isActive) return;
         applyRestoredSession(data?.session || null);
+        const userId = data?.session?.user?.id;
+        if (userId && !signedOutRef.current) loadStaff(userId);
       })
       .catch((err) => {
         console.error('Restore session failed:', err);
@@ -168,16 +175,25 @@ export function AuthProvider({ children }) {
         applyRestoredSession(null);
       });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!isActive) return;
       applyRestoredSession(nextSession || null);
+      // sessionUserId does not change on TOKEN_REFRESHED, so a staff query that
+      // failed while the token was refreshing would otherwise keep the cache.
+      if (
+        nextSession?.user?.id &&
+        !signedOutRef.current &&
+        (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN')
+      ) {
+        loadStaff(nextSession.user.id);
+      }
     });
 
     return () => {
       isActive = false;
       listener?.subscription?.unsubscribe();
     };
-  }, []);
+  }, [loadStaff]);
 
   const sessionUserId = session?.user?.id || null;
   const staffLoading = Boolean(sessionUserId) && staffLoadedFor !== sessionUserId;
