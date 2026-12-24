@@ -1,6 +1,14 @@
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabaseClient';
-import { pickPrimaryStaffRow } from '../lib/roles';
+import {
+  applyStaffRefreshResult,
+  authStorageKeyFromUrl,
+  clearCachedStaffProfile,
+  readCachedStaffProfile,
+  readPersistedAuthSession,
+  resolveRestoredSession,
+  writeCachedStaffProfile,
+} from '../lib/staffAuthCache';
 
 const AuthContext = createContext(null);
 
@@ -16,15 +24,32 @@ const MESSAGES = {
 
 const MIN_PIN_LENGTH = 4;
 const MAX_PIN_LENGTH = 12;
-const STAFF_PROFILE_CACHE_KEY = 'trail_cached_staff_profile';
 
-function readCachedStaffProfile(userId) {
+function browserStorage() {
   try {
-    const cached = JSON.parse(localStorage.getItem(STAFF_PROFILE_CACHE_KEY) || 'null');
-    return cached?.user_id === userId ? cached : null;
+    return globalThis.localStorage ?? null;
   } catch {
     return null;
   }
+}
+
+function authStorageKey() {
+  return supabase.storageKey || authStorageKeyFromUrl(import.meta.env?.VITE_SUPABASE_URL);
+}
+
+function readLocalSession() {
+  return readPersistedAuthSession(browserStorage(), authStorageKey());
+}
+
+function readBootAuth() {
+  const session = readLocalSession();
+  const userId = session?.user?.id || null;
+  const staff = userId ? readCachedStaffProfile(userId, browserStorage()) : null;
+  return { session, staff, userId };
+}
+
+function isBrowserOffline() {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
 function messageForError(error) {
@@ -35,14 +60,27 @@ function messageForError(error) {
 }
 
 export function AuthProvider({ children }) {
-  const [session, setSession] = useState(null);
-  const [staff, setStaff] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [boot] = useState(readBootAuth);
+  const [session, setSession] = useState(boot.session);
+  const [staff, setStaff] = useState(boot.staff);
+  // A matching local session is enough to leave the splash; getSession() may
+  // still be retrying a token refresh in a dead zone.
+  const [loading, setLoading] = useState(!boot.session);
   // The user id whose staff row has finished loading — success or failure alike.
   // Deriving the loading flag from it avoids a frame where a freshly signed-in
   // user looks like they have no staff record at all.
-  const [staffLoadedFor, setStaffLoadedFor] = useState(null);
+  const [staffLoadedFor, setStaffLoadedFor] = useState(boot.session && boot.staff ? boot.userId : null);
   const isMountedRef = useRef(true);
+  // Blocks a late getSession()/TOKEN_REFRESHED from putting the previous
+  // operator back after the checkpoint UI has already signed out.
+  const signedOutRef = useRef(false);
+  // Boot, token refresh, and reconnect can all ask for the staff row at once.
+  // Run those loads one after another so a later failure cannot hide an earlier
+  // successful refresh, and an earlier failure cannot undo a later revoke.
+  const staffLoadChainRef = useRef(Promise.resolve());
+  // Sign-out bumps this so a previous operator's in-flight staff query cannot
+  // mark the next login loaded or write that old profile back.
+  const authEpochRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -58,11 +96,31 @@ export function AuthProvider({ children }) {
   // The status filter is not optional: private.current_staff_role() ignores any
   // row that is not ACTIVE, so without it a deactivated ADMIN row would still
   // render an admin UI while every admin action was refused by RLS.
-  const loadStaff = useCallback(async (userId) => {
-    if (!userId) {
+  const loadStaffNow = useCallback(async (userId, epoch) => {
+    if (epoch !== authEpochRef.current) return;
+    if (!userId || signedOutRef.current) {
       setStaff(null);
       return;
     }
+
+    const cached = readCachedStaffProfile(userId, browserStorage());
+    if (cached && isMountedRef.current && !signedOutRef.current) {
+      setStaff(cached);
+      setStaffLoadedFor(userId);
+    }
+
+    // Cached profile already unlocked the UI. Skip the doomed request while
+    // the radio is down; a later online refresh still revalidates the row.
+    if (cached && isBrowserOffline()) return;
+
+    const applyResult = (result) => {
+      if (!isMountedRef.current || signedOutRef.current) return;
+      if (epoch !== authEpochRef.current) return;
+      setStaff(result.staff);
+      if (result.persist === 'write') writeCachedStaffProfile(result.staff, browserStorage());
+      if (result.persist === 'clear') clearCachedStaffProfile(browserStorage());
+    };
+
     try {
       const { data, error } = await supabase
         .from('staff')
@@ -71,47 +129,86 @@ export function AuthProvider({ children }) {
         .eq('status', 'ACTIVE')
         .order('id', { ascending: true });
 
-      if (error) throw error;
-      const primary = pickPrimaryStaffRow(data);
-      if (isMountedRef.current) setStaff(primary);
-      if (primary) localStorage.setItem(STAFF_PROFILE_CACHE_KEY, JSON.stringify(primary));
-      else localStorage.removeItem(STAFF_PROFILE_CACHE_KEY);
+      if (error) console.error('Load staff profile failed:', error);
+      applyResult(applyStaffRefreshResult({
+        userId,
+        cached,
+        data,
+        error,
+      }));
     } catch (err) {
       console.error('Load staff profile failed:', err);
-      if (isMountedRef.current) setStaff(readCachedStaffProfile(userId));
+      applyResult(applyStaffRefreshResult({
+        userId,
+        cached,
+        error: err,
+      }));
     } finally {
-      if (isMountedRef.current) setStaffLoadedFor(userId);
+      if (isMountedRef.current && epoch === authEpochRef.current && !signedOutRef.current) {
+        setStaffLoadedFor(userId);
+      }
     }
   }, []);
+
+  const loadStaff = useCallback((userId) => {
+    const epoch = authEpochRef.current;
+    const run = staffLoadChainRef.current
+      .catch(() => {})
+      .then(() => loadStaffNow(userId, epoch));
+    staffLoadChainRef.current = run;
+    return run;
+  }, [loadStaffNow]);
 
   // Restore an existing session, then follow auth state for the rest of the run.
   useEffect(() => {
     let isActive = true;
 
+    const applyRestoredSession = (restoredSession) => {
+      if (signedOutRef.current) {
+        setSession(null);
+        setLoading(false);
+        return;
+      }
+      setSession(resolveRestoredSession({
+        restoredSession,
+        persistedSession: readLocalSession(),
+      }));
+      setLoading(false);
+    };
+
     supabase.auth
       .getSession()
       .then(({ data }) => {
         if (!isActive) return;
-        setSession(data?.session || null);
-        setLoading(false);
+        applyRestoredSession(data?.session || null);
+        const userId = data?.session?.user?.id;
+        if (userId && !signedOutRef.current) loadStaff(userId);
       })
       .catch((err) => {
         console.error('Restore session failed:', err);
         if (!isActive) return;
-        setSession(null);
-        setLoading(false);
+        applyRestoredSession(null);
       });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!isActive) return;
-      setSession(nextSession || null);
+      applyRestoredSession(nextSession || null);
+      // sessionUserId does not change on TOKEN_REFRESHED, so a staff query that
+      // failed while the token was refreshing would otherwise keep the cache.
+      if (
+        nextSession?.user?.id &&
+        !signedOutRef.current &&
+        (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN')
+      ) {
+        loadStaff(nextSession.user.id);
+      }
     });
 
     return () => {
       isActive = false;
       listener?.subscription?.unsubscribe();
     };
-  }, []);
+  }, [loadStaff]);
 
   const sessionUserId = session?.user?.id || null;
   const staffLoading = Boolean(sessionUserId) && staffLoadedFor !== sessionUserId;
@@ -123,6 +220,17 @@ export function AuthProvider({ children }) {
       return;
     }
     loadStaff(sessionUserId);
+  }, [sessionUserId, loadStaff]);
+
+  // Offline hydrate skips the staff query. Re-check the row when the radio
+  // comes back so a deactivation or role change is not stuck until reload.
+  useEffect(() => {
+    if (!sessionUserId) return undefined;
+    const revalidate = () => {
+      loadStaff(sessionUserId);
+    };
+    window.addEventListener('online', revalidate);
+    return () => window.removeEventListener('online', revalidate);
   }, [sessionUserId, loadStaff]);
 
   // eventId is mandatory — it is what lets the server narrow a PIN check to
@@ -180,6 +288,7 @@ export function AuthProvider({ children }) {
       }
 
       const nextSession = verified?.session || null;
+      signedOutRef.current = false;
       setSession(nextSession);
 
       return {
@@ -198,6 +307,9 @@ export function AuthProvider({ children }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    signedOutRef.current = true;
+    authEpochRef.current += 1;
+    staffLoadChainRef.current = Promise.resolve();
     try {
       const { error } = await supabase.auth.signOut();
       if (error) throw error;
@@ -209,7 +321,7 @@ export function AuthProvider({ children }) {
       setSession(null);
       setStaff(null);
       setStaffLoadedFor(null);
-      localStorage.removeItem(STAFF_PROFILE_CACHE_KEY);
+      clearCachedStaffProfile(browserStorage());
     }
   }, []);
 
