@@ -4,8 +4,7 @@ function hasTime(value) {
 
 function findRunnerIndex(runners, item) {
   if (item?.runnerId) {
-    const byId = runners.findIndex((runner) => runner?.id === item.runnerId);
-    if (byId !== -1) return byId;
+    return runners.findIndex((runner) => runner?.id === item.runnerId);
   }
   const bib = item?.bib == null ? '' : String(item.bib).trim();
   if (!bib) return -1;

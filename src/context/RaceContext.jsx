@@ -752,8 +752,13 @@ export function RaceProvider({ children }) {
           // checked_in_at snapshot after every successful sync, instead of
           // adding a realtime subscription to the scan pages.
           setRunners(prev => {
-            const next = prev.map(r =>
+            const merged = prev.map(r =>
               r.id === item.runnerId ? { ...r, ...authoritative } : r
+            );
+            const next = overlayQueuedScans(
+              merged,
+              pendingQueueRef.current,
+              deadLetterQueueRef.current
             );
             runnersRef.current = next;
             return next;

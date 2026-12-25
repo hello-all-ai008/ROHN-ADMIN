@@ -130,6 +130,27 @@ describe('overlayQueuedScans', () => {
     expect(next[0].cps.A3).toBe(SCAN_TIME);
   });
 
+  test('does not apply a queued scan to another event runner that shares a bib', () => {
+    const next = overlayQueuedScans(
+      [runner({ id: 'runner-other-event', bib: '1001' })],
+      [{ id: 'scan_1', type: 'CP', runnerId: 'runner-1', bib: '1001', stationId: 'A1', time: SCAN_TIME }],
+      []
+    );
+
+    expect(next[0].cps.A1).toBeUndefined();
+  });
+
+  test('restores other queued CP times after a server cps snapshot replaces the map', () => {
+    const next = overlayQueuedScans(
+      [runner({ cps: { A1: SERVER_TIME } })],
+      [{ id: 'scan_2', type: 'CP', runnerId: 'runner-1', bib: '1001', stationId: 'A2', time: SCAN_TIME }],
+      []
+    );
+
+    expect(next[0].cps.A1).toBe(SERVER_TIME);
+    expect(next[0].cps.A2).toBe(SCAN_TIME);
+  });
+
   test('leaves runners unchanged when the queues are empty', () => {
     const runners = [runner({ cps: { A1: SERVER_TIME } })];
     const next = overlayQueuedScans(runners, [], []);
