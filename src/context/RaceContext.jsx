@@ -7,6 +7,7 @@ import { pushScanViaRpc } from '../lib/scanSync';
 import { fetchAllRows } from '../lib/supabaseFetch';
 import { normalizeScannedBib, smartFindRunner } from '../lib/bibUtils';
 import { CACHE_KEYS, idbGet, idbSet, migrateLocalStorageToIndexedDb } from '../lib/offlineStore';
+import { overlayQueuedScans } from '../lib/queuedScanOverlay';
 import SyncQueuePanel from '../components/SyncQueuePanel';
 
 const RaceContext = createContext();
@@ -311,6 +312,8 @@ export function RaceProvider({ children }) {
   const deadLetterQueueRef = useRef([]);
   pendingQueueRef.current = pendingSyncQueue;
   deadLetterQueueRef.current = deadLetterQueue;
+  const overlayLocalQueues = (list) =>
+    overlayQueuedScans(list, pendingQueueRef.current, deadLetterQueueRef.current);
 
   const persistChainRef = useRef(Promise.resolve());
   const persistPendingQueue = useCallback((queue) => {
@@ -677,8 +680,9 @@ export function RaceProvider({ children }) {
           };
         });
 
-        setRunners(formatted);
-        persistRunnersCache(targetEventId, formatted);
+        const withQueued = overlayLocalQueues(formatted);
+        setRunners(withQueued);
+        persistRunnersCache(targetEventId, withQueued);
       }
 
       // Step 4: Finalize & Cache Staff
@@ -700,7 +704,7 @@ export function RaceProvider({ children }) {
       // Try loading from existing cache
       const cachedRunners = await idbGet(CACHE_KEYS.runners(targetEventId));
       if (Array.isArray(cachedRunners) && cachedRunners.length > 0) {
-        setRunners(cachedRunners);
+        setRunners(overlayLocalQueues(cachedRunners));
         const cachedCats = await idbGet(CACHE_KEYS.categories(targetEventId));
         const cachedCatCps = await idbGet(CACHE_KEYS.categoryCheckpoints(targetEventId));
         const cachedStations = await idbGet(CACHE_KEYS.stations(targetEventId));
@@ -921,10 +925,11 @@ export function RaceProvider({ children }) {
         if (Array.isArray(cachedCatCps)) setCategoryCheckpoints(cachedCatCps);
         if (Array.isArray(cachedStations) && cachedStations.length > 0) setCheckpoints(cachedStations);
         if (Array.isArray(cachedRunners)) {
-          setRunners(cachedRunners);
-          runnersRef.current = cachedRunners;
+          const withQueued = overlayLocalQueues(cachedRunners);
+          setRunners(withQueued);
+          runnersRef.current = withQueued;
           syncRunnerScansToLog(
-            cachedRunners,
+            withQueued,
             Array.isArray(cachedStations) ? cachedStations : checkpointsRef.current
           );
         }
@@ -1018,11 +1023,11 @@ export function RaceProvider({ children }) {
               finish: r.finish || null
             };
           });
-          latestRunners = formatted;
-          setRunners(formatted);
-          persistRunnersCache(selectedEventId, formatted);
+          latestRunners = overlayLocalQueues(formatted);
+          setRunners(latestRunners);
+          persistRunnersCache(selectedEventId, latestRunners);
           setLastSyncedTime(Date.now());
-          syncRunnerScansToLog(formatted, checkpoints);
+          syncRunnerScansToLog(latestRunners, checkpoints);
         }
 
         // 3. Fetch Stations/Checkpoints

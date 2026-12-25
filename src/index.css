@@ -136,6 +136,7 @@ select.search{flex:none;width:auto}
 .toast{position:fixed;bottom:24px;right:24px;background:var(--ink);color:#fff;padding:12px 18px;border-radius:10px;font-size:14px;opacity:0;transform:translateY(8px);transition:.25s;pointer-events:none;max-width:360px;z-index:60}
 .toast.show{opacity:1;transform:none}
 .toast.err{background:var(--warn)}
+.pwa-update-banner{position:fixed;top:0;left:0;right:0;z-index:180;border:0;padding:10px 16px;background:#0f172a;color:#fff;font-size:14px;font-weight:600;text-align:center}
 .modal-bg{position:fixed;inset:0;background:rgba(15,17,21,.45);display:none;place-items:center;z-index:50;padding:20px}
 .modal-bg.open{display:grid}
 
