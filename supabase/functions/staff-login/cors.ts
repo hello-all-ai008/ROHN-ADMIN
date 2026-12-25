@@ -12,6 +12,17 @@ function allowedOrigins(): string[] {
     .filter((value) => value.length > 0);
 }
 
+// Vercel Preview deployments of this app, e.g.
+// https://rohn-admin-git-<branch>-<team>.vercel.app. Anchored on both ends and
+// restricted to this project's two Vercel teams, so no other *.vercel.app
+// origin is accepted.
+const PREVIEW_ORIGIN_RE =
+  /^https:\/\/rohn-admin(?:-[a-z0-9-]+)?-(?:whale-x-tixs-projects|hello-ai-s-projects)\.vercel\.app$/;
+
+function isAllowedOrigin(requestOrigin: string, origins: string[]): boolean {
+  return origins.includes(requestOrigin) || PREVIEW_ORIGIN_RE.test(requestOrigin);
+}
+
 /**
  * Resolves the `Access-Control-Allow-Origin` value for a request.
  * Falls back to the first configured origin when the caller sends an
@@ -20,7 +31,7 @@ function allowedOrigins(): string[] {
 export function corsHeaders(request: Request): Record<string, string> {
   const origins = allowedOrigins();
   const requestOrigin = request.headers.get('origin') ?? '';
-  const origin = origins.includes(requestOrigin) ? requestOrigin : origins[0];
+  const origin = isAllowedOrigin(requestOrigin, origins) ? requestOrigin : origins[0];
 
   return {
     'Access-Control-Allow-Origin': origin,
