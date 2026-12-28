@@ -641,23 +641,25 @@ body.lb-display .lb-age-note {
   display: none;
 }
 body.lb-display .admin-overall-grid {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: clamp(6px, 0.7vw, 10px);
 }
 body.lb-display .admin-overall-item-card {
   padding: clamp(6px, 0.8vh, 10px);
   gap: clamp(4px, 0.6vh, 8px);
+}
+body.lb-display .admin-overall-grid.is-single .admin-overall-item-card {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
   align-items: stretch;
 }
-body.lb-display .admin-overall-item-card > div:first-child {
+body.lb-display .admin-overall-grid.is-single .admin-overall-item-card > div:first-child {
   flex-direction: column;
   align-items: flex-start !important;
   justify-content: center;
   gap: 4px;
 }
-body.lb-display .admin-overall-item-card > div:first-child span:last-child {
+body.lb-display .admin-overall-grid.is-single .admin-overall-item-card > div:first-child span:last-child {
   display: none;
 }
 body.lb-display .admin-overall-champ-row {
@@ -701,21 +703,6 @@ body.lb-display .lb-print-btn {
   }
   body.lb-display .lb-age-head {
     display: none;
-  }
-  body.lb-display .admin-leaderboard-grid {
-    height: 100%;
-    grid-auto-rows: minmax(0, 1fr);
-  }
-  body.lb-display .admin-leaderboard-card {
-    min-height: 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-  }
-  body.lb-display .admin-leaderboard-rows {
-    flex: 1;
-    min-height: 0;
-    justify-content: space-between;
   }
 }
 

@@ -775,7 +775,7 @@ function parseAgeGroupMin(label) {
               ยังไม่มีข้อมูลผู้เข้าเส้นชัยในขณะนี้
             </div>
           ) : (
-            <div className="admin-overall-grid">
+            <div className={`admin-overall-grid${overallLeaders.length === 1 ? ' is-single' : ''}`}>
               {overallLeaders.map(item => (
                 <div key={item.cat} className="admin-overall-item-card">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
