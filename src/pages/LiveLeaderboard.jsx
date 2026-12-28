@@ -2,11 +2,17 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { fetchAllRows } from '../lib/supabaseFetch';
 import { useRace } from '../context/RaceContext';
-import { RefreshCw, Trophy, ArrowLeft, Printer } from 'lucide-react';
+import { RefreshCw, Trophy, ArrowLeft, Printer, Maximize2, Minimize2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import ESlipModal from '../components/ESlipModal';
 import { computeRunnerRanks, formatEnglishLabel } from '../components/ESlip';
 import { fetchCategoryStartMap, attachGunStartTime } from '../lib/categoryStartTimes';
+
+const DISPLAY_LOCK_QUERY = '(min-width: 1024px) and (min-height: 600px)';
+
+function viewportCanLock() {
+  return typeof window !== 'undefined' && window.matchMedia(DISPLAY_LOCK_QUERY).matches;
+}
 
 export default function LiveLeaderboard() {
   const { addToast } = useRace();
@@ -28,6 +34,9 @@ export default function LiveLeaderboard() {
   const [categories, setCategories] = useState([]);
   const [selectedDistance, setSelectedDistance] = useState('ALL');
   const [selectedSlip, setSelectedSlip] = useState(null);
+  const [displayMode, setDisplayMode] = useState(viewportCanLock);
+  const [viewportLockable, setViewportLockable] = useState(viewportCanLock);
+  const displayLock = displayMode && viewportLockable;
   // Read inside fetchData without making fetchData's identity depend on
   // selectedDistance — a tab click must filter client-side only, never
   // trigger a network re-fetch or a realtime channel re-subscribe.
@@ -35,6 +44,25 @@ export default function LiveLeaderboard() {
   useEffect(() => {
     selectedDistanceRef.current = selectedDistance;
   }, [selectedDistance]);
+
+  useEffect(() => {
+    const mq = window.matchMedia(DISPLAY_LOCK_QUERY);
+    const sync = () => setViewportLockable(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    root.classList.toggle('lb-display', displayLock);
+    body.classList.toggle('lb-display', displayLock);
+    return () => {
+      root.classList.remove('lb-display');
+      body.classList.remove('lb-display');
+    };
+  }, [displayLock]);
 
   useEffect(() => {
     async function fetchEvents() {
@@ -402,7 +430,7 @@ function parseAgeGroupMin(label) {
   };
 
   return (
-    <div className="page active" style={{ maxWidth: '1400px', margin: '0 auto', overflowX: 'hidden' }}>
+    <div className="page active lb-page" style={{ maxWidth: displayLock ? 'none' : '1400px', margin: '0 auto', overflowX: 'hidden' }}>
       <style>{`
         .admin-leaderboard-grid {
           display: grid;
@@ -505,6 +533,65 @@ function parseAgeGroupMin(label) {
           align-items: center;
           justify-content: center;
         }
+        body.lb-display .admin-leaderboard-grid {
+          grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(210px, 17.5vw, 280px)), 1fr));
+          gap: clamp(5px, 0.6vw, 10px);
+        }
+        body.lb-display .admin-leaderboard-card {
+          padding: clamp(6px, 0.8vh, 10px) clamp(6px, 0.6vw, 10px);
+          border-radius: 10px;
+        }
+        body.lb-display .admin-leaderboard-header {
+          margin-bottom: clamp(4px, 0.5vh, 8px);
+          padding-left: 8px;
+        }
+        body.lb-display .admin-leaderboard-header h3 {
+          font-size: clamp(11px, 1.45vh, 15px);
+        }
+        body.lb-display .admin-leaderboard-cat {
+          font-size: clamp(9px, 1.15vh, 11px);
+        }
+        body.lb-display .admin-leaderboard-rows {
+          gap: clamp(2px, 0.35vh, 6px);
+        }
+        body.lb-display .admin-leaderboard-row {
+          padding-bottom: clamp(2px, 0.35vh, 6px);
+          gap: 4px;
+        }
+        body.lb-display .admin-leaderboard-rank {
+          width: clamp(16px, 1.4vw, 22px);
+          font-size: clamp(11px, 1.5vh, 15px);
+        }
+        body.lb-display .admin-leaderboard-name,
+        body.lb-display .admin-leaderboard-time {
+          font-size: clamp(11px, 1.4vh, 14px);
+        }
+        body.lb-display .admin-leaderboard-bib,
+        body.lb-display .admin-leaderboard-net-label {
+          font-size: clamp(9px, 1.1vh, 11px);
+        }
+        @media (max-height: 920px) {
+          body.lb-display .admin-leaderboard-card {
+            padding: 4px 6px;
+          }
+          body.lb-display .admin-leaderboard-header {
+            margin-bottom: 2px;
+          }
+          body.lb-display .admin-leaderboard-header h3 {
+            font-size: 11px;
+          }
+          body.lb-display .admin-leaderboard-rows {
+            gap: 1px;
+          }
+          body.lb-display .admin-leaderboard-row {
+            padding-bottom: 1px;
+          }
+          body.lb-display .admin-leaderboard-name,
+          body.lb-display .admin-leaderboard-time,
+          body.lb-display .admin-leaderboard-rank {
+            font-size: 11px;
+          }
+        }
         @media (max-width: 768px) {
           .admin-leaderboard-grid {
             display: grid !important;
@@ -572,21 +659,22 @@ function parseAgeGroupMin(label) {
         }
       `}</style>
       
-      <div className="page-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px', marginBottom: '32px' }}>
+      <div className="page-head lb-page-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px', marginBottom: '32px' }}>
         <div>
           <h1 style={{ margin: 0, fontSize: '32px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.02em', display: 'flex', alignItems: 'center', gap: '12px' }}>
             Live Leaderboard
           </h1>
-          <p style={{ margin: '4px 0 0 0', fontSize: '14px', color: 'var(--ink-2)', fontWeight: 500 }}>
+          <p className="lb-page-sub" style={{ margin: '4px 0 0 0', fontSize: '14px', color: 'var(--ink-2)', fontWeight: 500 }}>
             Top 5 Official Results
           </p>
         </div>
         
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="lb-toolbar" style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
           {/* Distance Toggle */}
           {distances.length > 0 && (
             <div style={{ display: 'flex', background: '#fff', borderRadius: '30px', border: '1px solid var(--line)', padding: '4px' }}>
               <button
+                className="lb-dist-btn"
                 onClick={() => setSelectedDistance('ALL')}
                 style={{
                   background: selectedDistance === 'ALL' ? 'var(--ink)' : 'transparent',
@@ -607,6 +695,7 @@ function parseAgeGroupMin(label) {
                 return (
                   <button
                     key={d}
+                    className="lb-dist-btn"
                     onClick={() => setSelectedDistance(d)}
                     style={{
                       background: selectedDistance === d ? dColor : 'transparent',
@@ -644,11 +733,22 @@ function parseAgeGroupMin(label) {
           >
             <RefreshCw size={14} /> Refresh
           </button>
+          {viewportLockable && (
+            <button
+              className="btn btn-sm"
+              onClick={() => setDisplayMode(prev => !prev)}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 14px', background: displayLock ? 'var(--ink)' : '#fff', color: displayLock ? '#fff' : 'var(--ink)', border: '1px solid var(--line)', borderRadius: '8px', fontSize: '14px', fontWeight: 600 }}
+              title={displayLock ? 'ออกจากจอแสดงผล' : 'จอแสดงผลเต็มจอ'}
+            >
+              {displayLock ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              {displayLock ? 'ออกจากจอแสดงผล' : 'จอแสดงผล'}
+            </button>
+          )}
         </div>
       </div>
 
       {/* 🏆 ทำเนียบผู้นำ Overall (อันดับ 1 ชาย / หญิง แต่ละระยะ ไม่สนรุ่นอายุ) */}
-      <div style={{ marginBottom: '32px' }}>
+      <div className="lb-overall" style={{ marginBottom: '32px' }}>
         <div className="admin-overall-card">
           <div className="admin-overall-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -659,7 +759,7 @@ function parseAgeGroupMin(label) {
                 <h2 style={{ margin: 0, fontSize: 'clamp(15px, 3.5vw, 18px)', fontWeight: 800, color: '#92400e' }}>
                   ทำเนียบผู้นำ Overall (อันดับ 1 ชาย / หญิง)
                 </h2>
-                <p style={{ margin: 0, fontSize: '12px', color: '#b45309', fontWeight: 500, marginTop: '2px' }}>
+                <p className="admin-overall-sub" style={{ margin: 0, fontSize: '12px', color: '#b45309', fontWeight: 500, marginTop: '2px' }}>
                   ไม่จำกัดรุ่นอายุ · สนเฉพาะระยะทางและเพศ
                 </p>
               </div>
@@ -716,13 +816,14 @@ function parseAgeGroupMin(label) {
                           {item.male ? formatMs(item.male.netTimeMs, item.male.finish) : '--:--:--'}
                         </div>
                         {item.male && (
-                          <div style={{ fontSize: '10px', color: item.male.netTimeMs != null ? '#64748b' : '#0284c7', fontWeight: 600 }}>
+                          <div className="lb-time-kind" style={{ fontSize: '10px', color: item.male.netTimeMs != null ? '#64748b' : '#0284c7', fontWeight: 600 }}>
                             {item.male.netTimeMs != null ? 'Net Time' : 'Finish Time'}
                           </div>
                         )}
                       </div>
                       {item.male && (
                         <button 
+                          className="lb-print-btn"
                           onClick={() => setSelectedSlip({ runner: item.male, catRank: 'Overall 1' })} 
                           style={{ background: 'rgba(0,0,0,0.04)', border: 'none', color: 'var(--ink-2)', cursor: 'pointer', padding: '5px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                           title="Print E-Slip"
@@ -762,13 +863,14 @@ function parseAgeGroupMin(label) {
                           {item.female ? formatMs(item.female.netTimeMs, item.female.finish) : '--:--:--'}
                         </div>
                         {item.female && (
-                          <div style={{ fontSize: '10px', color: item.female.netTimeMs != null ? '#64748b' : '#0284c7', fontWeight: 600 }}>
+                          <div className="lb-time-kind" style={{ fontSize: '10px', color: item.female.netTimeMs != null ? '#64748b' : '#0284c7', fontWeight: 600 }}>
                             {item.female.netTimeMs != null ? 'Net Time' : 'Finish Time'}
                           </div>
                         )}
                       </div>
                       {item.female && (
                         <button 
+                          className="lb-print-btn"
                           onClick={() => setSelectedSlip({ runner: item.female, catRank: 'Overall 1' })} 
                           style={{ background: 'rgba(0,0,0,0.04)', border: 'none', color: 'var(--ink-2)', cursor: 'pointer', padding: '5px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                           title="Print E-Slip"
@@ -787,15 +889,16 @@ function parseAgeGroupMin(label) {
       </div>
 
       {/* 🏃 ตารางจัดอันดับตามรุ่นอายุ */}
-      <div style={{ marginBottom: '16px' }}>
+      <div className="lb-age-head" style={{ marginBottom: '16px' }}>
         <h2 style={{ margin: 0, fontSize: 'clamp(17px, 4vw, 20px)', fontWeight: 800, color: 'var(--ink)' }}>
           ตารางจัดอันดับตามรุ่นอายุ (Top 5)
         </h2>
-        <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--ink-2)' }}>
+        <p className="lb-age-note" style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--ink-2)' }}>
           * นักวิ่งที่ได้รับรางวัล Overall อันดับ 1 ชาย/หญิง ได้รับการตัดสิทธิ์ออกจากรุ่นอายุแล้ว เพื่อส่งต่อรางวัลให้ลำดับถัดไป (1 คนรับได้ 1 รางวัล)
         </p>
       </div>
 
+      <div className="lb-results">
       {loading ? (
         <div style={{ padding: '60px', textAlign: 'center', color: 'var(--ink-2)' }}>กำลังโหลดข้อมูล...</div>
       ) : leaderboards.length === 0 ? (
@@ -875,6 +978,7 @@ function parseAgeGroupMin(label) {
         })}
         </div>
       )}
+      </div>
 
       {selectedSlip && (() => {
         const targetRunner = selectedSlip.runner;
